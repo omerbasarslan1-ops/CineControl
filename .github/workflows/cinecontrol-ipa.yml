@@ -1,0 +1,71 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner (use macos-15-intel if arm64 queue is full)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-14
+          - macos-15
+
+jobs:
+  build-ipa:
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode environment
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned .app (arm64, iOS 12.0+)
+        run: |
+          xcodebuild \
+            -project CineControl.xcodeproj \
+            -scheme CineControl \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            ARCHS="arm64" \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=12.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package .ipa for Sideloadly
+        run: |
+          mkdir -p ipa_out/Payload
+          cp -R build/Build/Products/Release-iphoneos/CineControl.app ipa_out/Payload/
+          cd ipa_out
+          zip -r -y ../CineControl-unsigned.ipa Payload
+          ls -lh ../CineControl-unsigned.ipa
+
+      - name: Upload CineControl-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineControl-unsigned-ipa
+          path: CineControl-unsigned.ipa
+          if-no-files-found: error
