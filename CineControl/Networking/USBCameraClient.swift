@@ -10,8 +10,7 @@ protocol USBCameraClientDelegate: AnyObject {
 }
 
 /// Unified USB PTP camera transport via Apple's ImageCaptureCore (iOS 13.0+ to iOS 26).
-/// Supports Canon, Sony, Fujifilm, and Panasonic USB discovery.
-/// Safely reports unavailable on iPad mini 2 running iOS 12.5.8.
+/// Fixed for Xcode 16.4 / iPhoneOS 18.5 SDK.
 final class USBCameraClient: NSObject {
 
     weak var delegate: USBCameraClientDelegate?
@@ -34,7 +33,7 @@ final class USBCameraClient: NSObject {
         guard #available(iOS 13.0, *) else {
             delegate?.usbDidUpdateStatus("USB needs iOS 13+", isConnected: false)
             delegate?.usbDidFailWithError(
-                "iOS 12.5.8 does not include ImageCaptureCore USB PTP APIs. Use Wi-Fi or Bluetooth (BLE) on iPad mini 2."
+                "iOS 12.5.8 does not include ImageCaptureCore USB PTP APIs. Use Wi-Fi (PTP/IP) or Bluetooth on iPad mini 2."
             )
             return
         }
@@ -94,7 +93,6 @@ extension USBCameraClient: ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
         DispatchQueue.main.async {
             self.delegate?.usbDidUpdateStatus("USB: \(name)", isConnected: true)
         }
-
         camera.requestOpenSession()
     }
 

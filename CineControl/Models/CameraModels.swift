@@ -53,19 +53,10 @@ enum CameraBrand: Int, CaseIterable, Codable {
 
     var defaultPort: Int {
         switch self {
-        case .canon: return 8080
+        case .canon: return 15740
         case .sony: return 8080
         case .fujifilm: return 55740
         case .panasonic: return 80
-        }
-    }
-
-    var wifiProtocolLabel: String {
-        switch self {
-        case .canon: return "CCAPI HTTP REST"
-        case .sony: return "Camera Remote JSON-RPC"
-        case .fujifilm: return "PTP/IP TCP (55740)"
-        case .panasonic: return "LUMIX cam.cgi HTTP"
         }
     }
 
@@ -81,30 +72,59 @@ enum CameraBrand: Int, CaseIterable, Codable {
     var setupInstructions: String {
         switch self {
         case .canon:
-            return "Canon EOS R8 / R5 / R6 / R50: Enable CCAPI on camera (via Canon CCAPI tool) and join the camera Wi-Fi or local network. Default IP 192.168.1.2:8080. Switch body to Movie mode for recording."
+            return "Canon EOS R8: Choose 'Connect to smartphone (tablet)' -> Wi-Fi. Pair once; leave protocol on PTP/IP (192.168.1.2:15740) for direct live view & recording without CCAPI activation, or switch to CCAPI (port 8080) if enabled."
         case .sony:
-            return "Sony Alpha / FX / ZV: Enable 'Ctrl w/ Smartphone' (Camera Remote API) on Wi-Fi. Default endpoint 192.168.122.1:8080. On newer bodies with USB/BLE, use USB (iOS 13+) or Bluetooth trigger."
+            return "Sony Alpha / FX / ZV: Enable 'Ctrl w/ Smartphone' over Wi-Fi (192.168.122.1:8080). CineControl sends JSON-RPC live view & movie record commands."
         case .fujifilm:
-            return "Fujifilm X / GFX: Connect to the camera's Wi-Fi AP (default 192.168.0.1, PTP/IP port 55740). For full live view & exposure control on iOS 13–26, USB PTP or BLE remote trigger is also supported."
+            return "Fujifilm X / GFX: Join camera Wi-Fi AP (192.168.0.1:55740). For iOS 13–26 you can also use USB PTP."
         case .panasonic:
-            return "Panasonic LUMIX GH / S: Connect to the LUMIX Wi-Fi network (default 192.168.54.1, port 80). CineControl sends cam.cgi commands for live view start, exposure, and record start/stop."
+            return "Panasonic LUMIX GH / S: Join camera Wi-Fi (192.168.54.1:80). CineControl controls live view, exposure, and recording via cam.cgi."
         }
     }
 }
 
-enum ConnectionMode: Int, CaseIterable, Codable {
-    case demo = 0
-    case wifi = 1
-    case usb = 2
-    case bluetooth = 3
+enum CanonWiFiProtocol: Int, CaseIterable, Codable {
+    case ptpIP = 0
+    case ccapi = 1
 
     var title: String {
         switch self {
-        case .demo: return "Demo"
+        case .ptpIP: return "PTP/IP (15740)"
+        case .ccapi: return "CCAPI (8080)"
+        }
+    }
+
+    var defaultPort: Int {
+        return self == .ptpIP ? 15740 : 8080
+    }
+}
+
+enum ConnectionMode: Int, CaseIterable, Codable {
+    case wifi = 0
+    case usb = 1
+    case bluetooth = 2
+    case testChart = 3
+
+    var title: String {
+        switch self {
         case .wifi: return "Wi-Fi"
         case .usb: return "USB"
         case .bluetooth: return "BLE"
+        case .testChart: return "Test"
         }
+    }
+}
+
+enum HUDLayoutMode: Int, CaseIterable, Codable {
+    case standard = 0
+    case fullScreen = 1
+
+    var label: String {
+        return self == .standard ? "HUD" : "FULL"
+    }
+
+    func next() -> HUDLayoutMode {
+        return self == .standard ? .fullScreen : .standard
     }
 }
 
@@ -169,14 +189,11 @@ enum ScopeDisplayMode: Int, CaseIterable, Codable {
     case rgbParade = 1
 
     var label: String {
-        switch self {
-        case .lumaWaveform: return "LUMA"
-        case .rgbParade: return "PARADE"
-        }
+        return self == .lumaWaveform ? "LUMA" : "PARADE"
     }
 
     func next() -> ScopeDisplayMode {
-        return ScopeDisplayMode(rawValue: (self.rawValue + 1) % ScopeDisplayMode.allCases.count) ?? .lumaWaveform
+        return self == .lumaWaveform ? .rgbParade : .lumaWaveform
     }
 }
 
@@ -230,15 +247,10 @@ struct CameraExposureState {
     var shutterSpeed: String = "1/50"
     var aperture: String = "f/2.8"
     var whiteBalance: String = "5600K"
-    var evComp: String = "0.0"
-    var batteryText: String = "84%"
-    var cardRemaining: String = "118m"
+    var batteryText: String = "--%"
+    var cardRemaining: String = "--"
     var frameRate: String = "24p"
-    var resolution: String = "4K"
     var codec: String = "4K 10-bit C-Log3"
-    var focusMode: String = "AF-C"
-    var audioLevelL: Float = 0.42
-    var audioLevelR: Float = 0.38
     var isRecording: Bool = false
 
     var availableISO: [String] = ["100", "200", "400", "800", "1600", "3200", "6400", "12800"]
@@ -249,10 +261,14 @@ struct CameraExposureState {
 }
 
 struct MonitorSettings: Codable {
+    // REAL CAMERA FIRST — no demo by default!
     var brand: CameraBrand = .canon
-    var mode: ConnectionMode = .demo
+    var canonProtocol: CanonWiFiProtocol = .ptpIP
+    var mode: ConnectionMode = .wifi
     var host: String = "192.168.1.2"
-    var port: Int = 8080
+    var port: Int = 15740
+    var autoReconnect: Bool = true
+    var layoutMode: HUDLayoutMode = .standard
     var showZebra: Bool = true
     var zebraThreshold: Float = 95.0
     var showFalseColor: Bool = false
@@ -268,7 +284,7 @@ struct MonitorSettings: Codable {
     var flipVertical: Bool = false
     var confirmBeforeStop: Bool = true
 
-    private static let storageKey = "com.cinecontrol.settings.v2"
+    private static let storageKey = "com.cinecontrol.settings.v3"
 
     static func load() -> MonitorSettings {
         guard let data = UserDefaults.standard.data(forKey: storageKey),

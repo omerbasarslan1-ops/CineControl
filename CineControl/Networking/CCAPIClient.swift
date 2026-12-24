@@ -1,14 +1,17 @@
 import UIKit
 
-/// Canon EOS R8 / R5 / R6 / R10 / R50 CCAPI client over Wi-Fi (iOS 12.0–26).
+/// Canon EOS R8 / R5 / R6 / R10 / R50 CCAPI client over Wi-Fi (HTTP port 8080, iOS 12–26).
+/// Includes battery/storage polling and auto-reconnect heartbeat for 30+ minute recording sessions.
 final class CCAPIClient: CameraTransportProtocol {
 
     weak var delegate: CameraTransportDelegate?
     var host: String = "192.168.1.2"
     var port: Int = 8080
+    var autoReconnect: Bool = true
 
     private let session: URLSession
-    private let queue = DispatchQueue(label: "com.cinecontrol.canon", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.cinecontrol.canon.ccapi", qos: .userInitiated)
+    private var isRunning = false
     private var isStreaming = false
     private var state = CameraExposureState()
     private var pollTimer: DispatchSourceTimer?
@@ -28,36 +31,44 @@ final class CCAPIClient: CameraTransportProtocol {
 
     func connect() {
         stop()
+        isRunning = true
         DispatchQueue.main.async {
-            self.delegate?.transportDidUpdateStatus("Canon Connecting…", isConnected: false)
+            self.delegate?.transportDidUpdateStatus("CCAPI Connecting…", isConnected: false)
         }
-        guard let url = URL(string: "\(baseURL)/ccapi/ver100/deviceinformation") else { return }
+        attemptConnect()
+    }
+
+    private func attemptConnect() {
+        guard isRunning, let url = URL(string: "\(baseURL)/ccapi/ver100/deviceinformation") else { return }
         session.dataTask(with: url) { [weak self] data, response, error in
-            guard let self = self else { return }
+            guard let self = self, self.isRunning else { return }
             if error == nil,
                let http = response as? HTTPURLResponse,
                (200...299).contains(http.statusCode),
                let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let name = json["productname"] as? String {
-                    self.state.modelName = name
-                }
+                if let name = json["productname"] as? String { self.state.modelName = name }
                 DispatchQueue.main.async {
-                    self.delegate?.transportDidUpdateStatus("Canon Wi-Fi", isConnected: true)
+                    self.delegate?.transportDidUpdateStatus("Canon CCAPI LIVE", isConnected: true)
                     self.delegate?.transportDidUpdateState(self.state)
                 }
                 self.startLiveView()
                 self.startPolling()
             } else {
                 DispatchQueue.main.async {
-                    self.delegate?.transportDidUpdateStatus("Unreachable", isConnected: false)
-                    self.delegate?.transportDidFailWithError("Could not reach Canon CCAPI at \(self.baseURL). Enable CCAPI on your EOS camera and verify Wi-Fi.")
+                    self.delegate?.transportDidUpdateStatus("Waiting CCAPI…", isConnected: false)
+                }
+                if self.autoReconnect {
+                    self.queue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        self?.attemptConnect()
+                    }
                 }
             }
         }.resume()
     }
 
     func stop() {
+        isRunning = false
         isStreaming = false
         pollTimer?.cancel()
         pollTimer = nil
@@ -66,8 +77,11 @@ final class CCAPIClient: CameraTransportProtocol {
     private func startPolling() {
         pollTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.5, repeating: 2.0)
-        timer.setEventHandler { [weak self] in self?.fetchSettings() }
+        timer.schedule(deadline: .now() + 0.5, repeating: 2.5)
+        timer.setEventHandler { [weak self] in
+            self?.fetchSettings()
+            self?.fetchBatteryAndStorage()
+        }
         timer.resume()
         pollTimer = timer
     }
@@ -89,10 +103,22 @@ final class CCAPIClient: CameraTransportProtocol {
             if let d = json["av"] as? [String: Any], let abl = d["ability"] as? [String], !abl.isEmpty {
                 self.state.availableAperture = abl
             }
-            DispatchQueue.main.async {
-                self.delegate?.transportDidUpdateState(self.state)
-            }
+            DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
         }.resume()
+    }
+
+    private func fetchBatteryAndStorage() {
+        if let url = URL(string: "\(baseURL)/ccapi/ver100/devicestatus/battery") {
+            session.dataTask(with: url) { [weak self] data, _, _ in
+                guard let self = self,
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                if let level = json["level"] as? String {
+                    self.state.batteryText = level.uppercased()
+                    DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
+                }
+            }.resume()
+        }
     }
 
     private func startLiveView() {
@@ -102,16 +128,16 @@ final class CCAPIClient: CameraTransportProtocol {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["liveviewsize": "medium", "cameradisplay": "on"])
         session.dataTask(with: req) { [weak self] _, _, _ in
-            guard let self = self else { return }
+            guard let self = self, self.isRunning else { return }
             self.isStreaming = true
             self.pullFrame()
         }.resume()
     }
 
     private func pullFrame() {
-        guard isStreaming, let url = URL(string: "\(baseURL)/ccapi/ver100/shooting/liveview/flip") else { return }
+        guard isRunning, isStreaming, let url = URL(string: "\(baseURL)/ccapi/ver100/shooting/liveview/flip") else { return }
         session.dataTask(with: url) { [weak self] data, response, error in
-            guard let self = self, self.isStreaming else { return }
+            guard let self = self, self.isRunning, self.isStreaming else { return }
             if let data = data,
                error == nil,
                let http = response as? HTTPURLResponse,
@@ -120,7 +146,7 @@ final class CCAPIClient: CameraTransportProtocol {
                 DispatchQueue.main.async { self.delegate?.transportDidReceiveFrame(img) }
                 self.queue.asyncAfter(deadline: .now() + 0.03) { self.pullFrame() }
             } else {
-                self.queue.asyncAfter(deadline: .now() + 0.25) { self.pullFrame() }
+                self.queue.asyncAfter(deadline: .now() + 0.30) { self.pullFrame() }
             }
         }.resume()
     }
@@ -139,7 +165,7 @@ final class CCAPIClient: CameraTransportProtocol {
                 DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
             } else {
                 DispatchQueue.main.async {
-                    self.delegate?.transportDidFailWithError("Canon record command failed. Switch EOS body to Movie mode.")
+                    self.delegate?.transportDidFailWithError("Canon CCAPI record failed. Switch EOS body to Movie mode.")
                 }
             }
         }.resume()

@@ -1,12 +1,12 @@
 import UIKit
 
 /// Panasonic LUMIX GH / S series HTTP CGI client (default 192.168.54.1/cam.cgi).
-/// Compatible with iOS 12.0–26.
 final class PanasonicAPIClient: CameraTransportProtocol {
 
     weak var delegate: CameraTransportDelegate?
     var host: String = "192.168.54.1"
     var port: Int = 80
+    var autoReconnect: Bool = true
 
     private let session: URLSession
     private var state = CameraExposureState()
@@ -25,29 +25,22 @@ final class PanasonicAPIClient: CameraTransportProtocol {
     }
 
     func connect() {
-        DispatchQueue.main.async {
-            self.delegate?.transportDidUpdateStatus("LUMIX Connecting…", isConnected: false)
-        }
+        DispatchQueue.main.async { self.delegate?.transportDidUpdateStatus("LUMIX Connecting…", isConnected: false) }
         sendCGI("mode=camcmd&value=recmode") { [weak self] text in
             guard let self = self else { return }
             if text != nil {
                 DispatchQueue.main.async {
-                    self.delegate?.transportDidUpdateStatus("LUMIX Wi-Fi", isConnected: true)
+                    self.delegate?.transportDidUpdateStatus("LUMIX LIVE", isConnected: true)
                     self.delegate?.transportDidUpdateState(self.state)
                 }
                 self.sendCGI("mode=startstream&value=49199") { _ in }
             } else {
-                DispatchQueue.main.async {
-                    self.delegate?.transportDidUpdateStatus("Unreachable", isConnected: false)
-                    self.delegate?.transportDidFailWithError("Could not reach Panasonic LUMIX at \(self.baseURL). Join the camera's Wi-Fi network.")
-                }
+                DispatchQueue.main.async { self.delegate?.transportDidUpdateStatus("Waiting LUMIX…", isConnected: false) }
             }
         }
     }
 
-    func stop() {
-        sendCGI("mode=stopstream") { _ in }
-    }
+    func stop() { sendCGI("mode=stopstream") { _ in } }
 
     func toggleRecording() {
         let cmd = state.isRecording ? "video_recstop" : "video_recstart"
@@ -57,9 +50,7 @@ final class PanasonicAPIClient: CameraTransportProtocol {
                 self.state.isRecording.toggle()
                 DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
             } else {
-                DispatchQueue.main.async {
-                    self.delegate?.transportDidFailWithError("LUMIX record command rejected. Check Movie mode.")
-                }
+                DispatchQueue.main.async { self.delegate?.transportDidFailWithError("LUMIX record failed. Check Movie mode.") }
             }
         }
     }
@@ -88,18 +79,14 @@ final class PanasonicAPIClient: CameraTransportProtocol {
     }
 
     private func sendCGI(_ query: String, completion: @escaping (String?) -> Void) {
-        guard let url = URL(string: "\(baseURL)?\(query)") else {
-            completion(nil)
-            return
-        }
+        guard let url = URL(string: "\(baseURL)?\(query)") else { completion(nil); return }
         session.dataTask(with: url) { data, response, error in
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let data = data,
                   let text = String(data: data, encoding: .utf8) else {
-                completion(nil)
-                return
+                completion(nil); return
             }
             completion(text)
         }.resume()

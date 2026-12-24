@@ -15,6 +15,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         window.makeKeyAndVisible()
         self.window = window
 
+        // Keep screen awake indefinitely during 30+ minute shoots
         application.isIdleTimerDisabled = true
         return true
     }

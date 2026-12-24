@@ -11,6 +11,7 @@ protocol CameraTransportProtocol: AnyObject {
     var delegate: CameraTransportDelegate? { get set }
     var host: String { get set }
     var port: Int { get set }
+    var autoReconnect: Bool { get set }
     func connect()
     func stop()
     func toggleRecording()

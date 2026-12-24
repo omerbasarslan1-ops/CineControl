@@ -10,9 +10,11 @@ final class SettingsViewController: UIViewController {
     var settings = MonitorSettings()
 
     private let brandControl = UISegmentedControl(items: CameraBrand.allCases.map { $0.name })
+    private let canonProtoControl = UISegmentedControl(items: CanonWiFiProtocol.allCases.map { $0.title })
     private let modeControl = UISegmentedControl(items: ConnectionMode.allCases.map { $0.title })
     private let hostField = UITextField()
     private let portField = UITextField()
+    private let autoReconnectSwitch = UISwitch()
     private let zebraSlider = UISlider()
     private let zebraLabel = UILabel()
     private let peakingColorControl = UISegmentedControl(items: PeakingColor.allCases.map { $0.label })
@@ -24,6 +26,7 @@ final class SettingsViewController: UIViewController {
     private let flipVSwitch = UISwitch()
     private let confirmStopSwitch = UISwitch()
     private let infoLabel = UILabel()
+    private var canonProtoStack: UIStackView!
 
     override var preferredStatusBarStyle: UIStatusBarStyle { return .lightContent }
 
@@ -35,12 +38,12 @@ final class SettingsViewController: UIViewController {
 
     private func setupUI() {
         let title = UILabel()
-        title.text = "CINECONTROL CONFIG"
-        title.font = MonitorPalette.monoFont(size: 16, weight: .bold)
+        title.text = "CINECONTROL v3.0 CONFIG"
+        title.font = MonitorPalette.monoFont(size: 15, weight: .bold)
         title.textColor = MonitorPalette.textPrimary
 
         let applyBtn = UIButton(type: .system)
-        applyBtn.setTitle("Apply", for: .normal)
+        applyBtn.setTitle("Connect", for: .normal)
         applyBtn.titleLabel?.font = MonitorPalette.monoFont(size: 15, weight: .bold)
         applyBtn.setTitleColor(MonitorPalette.accentAmber, for: .normal)
         applyBtn.addTarget(self, action: #selector(applyTapped), for: .touchUpInside)
@@ -53,6 +56,11 @@ final class SettingsViewController: UIViewController {
         brandControl.selectedSegmentIndex = settings.brand.rawValue
         brandControl.tintColor = MonitorPalette.accentAmber
         brandControl.addTarget(self, action: #selector(brandChanged), for: .valueChanged)
+
+        canonProtoControl.selectedSegmentIndex = settings.canonProtocol.rawValue
+        canonProtoControl.tintColor = MonitorPalette.accentRed
+        canonProtoControl.addTarget(self, action: #selector(canonProtoChanged), for: .valueChanged)
+        canonProtoStack = labeled("Canon Wi-Fi Protocol", canonProtoControl)
 
         modeControl.selectedSegmentIndex = settings.mode.rawValue
         modeControl.tintColor = MonitorPalette.accentCyan
@@ -69,6 +77,9 @@ final class SettingsViewController: UIViewController {
         netRow.axis = .horizontal
         netRow.spacing = 12
         netRow.distribution = .fillProportionally
+
+        autoReconnectSwitch.isOn = settings.autoReconnect
+        autoReconnectSwitch.onTintColor = MonitorPalette.accentGreen
 
         zebraSlider.minimumValue = 70
         zebraSlider.maximumValue = 100
@@ -111,7 +122,9 @@ final class SettingsViewController: UIViewController {
             topBar,
             labeled("Camera Brand", brandControl),
             labeled("Connection Transport", modeControl),
+            canonProtoStack,
             netRow,
+            switchRow("Auto-Reconnect (30+ Min Shoots)", autoReconnectSwitch),
             infoLabel,
             zebraLabel,
             zebraSlider,
@@ -125,7 +138,7 @@ final class SettingsViewController: UIViewController {
             switchRow("Confirm Before Stop Recording", confirmStopSwitch)
         ])
         stack.axis = .vertical
-        stack.spacing = 14
+        stack.spacing = 13
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
 
@@ -186,7 +199,18 @@ final class SettingsViewController: UIViewController {
     @objc private func brandChanged() {
         let brand = CameraBrand(rawValue: brandControl.selectedSegmentIndex) ?? .canon
         hostField.text = brand.defaultHost
-        portField.text = "\(brand.defaultPort)"
+        if brand == .canon {
+            let proto = CanonWiFiProtocol(rawValue: canonProtoControl.selectedSegmentIndex) ?? .ptpIP
+            portField.text = "\(proto.defaultPort)"
+        } else {
+            portField.text = "\(brand.defaultPort)"
+        }
+        updateInfo()
+    }
+
+    @objc private func canonProtoChanged() {
+        let proto = CanonWiFiProtocol(rawValue: canonProtoControl.selectedSegmentIndex) ?? .ptpIP
+        portField.text = "\(proto.defaultPort)"
         updateInfo()
     }
 
@@ -196,30 +220,34 @@ final class SettingsViewController: UIViewController {
 
     @objc private func updateInfo() {
         let brand = CameraBrand(rawValue: brandControl.selectedSegmentIndex) ?? .canon
-        let mode = ConnectionMode(rawValue: modeControl.selectedSegmentIndex) ?? .demo
+        let mode = ConnectionMode(rawValue: modeControl.selectedSegmentIndex) ?? .wifi
+        canonProtoStack.isHidden = !(brand == .canon && mode == .wifi)
+
         switch mode {
-        case .demo:
-            infoLabel.text = "Demo Feed renders an animated \(brand.name) cinema test chart with color bars, skin-tone patch, and moving highlights to test every scope and overlay."
         case .wifi:
-            infoLabel.text = "[\(brand.wifiProtocolLabel)] \(brand.setupInstructions)"
+            infoLabel.text = brand.setupInstructions
         case .usb:
             if USBCameraClient.isSupportedOnDevice {
-                infoLabel.text = "USB PTP (iOS 13–26): Supported on this device. Connect \(brand.name) with a Lightning-to-USB-3 Camera Adapter or USB-C data cable."
+                infoLabel.text = "USB PTP (iOS 13–26): Supported on this device. Connect \(brand.name) via Lightning-to-USB-3 Camera Adapter or USB-C cable."
             } else {
-                infoLabel.text = "USB PTP is NOT available on iOS 12.5.8 (ImageCaptureCore requires iOS 13+). Switch to Wi-Fi or Bluetooth (BLE) on iPad mini 2."
+                infoLabel.text = "USB PTP requires iOS 13+. On iPad mini 2 (iOS 12.5.8), use Wi-Fi (PTP/IP 15740) or Bluetooth (BLE)."
             }
         case .bluetooth:
-            infoLabel.text = "Bluetooth LE (iOS 12–26): Works on both iPad mini 2 and iPhone 13. Put your \(brand.name) camera into Bluetooth pairing mode, then tap Apply to scan and link remote shutter/record."
+            infoLabel.text = "Bluetooth LE (iOS 12–26): Put your \(brand.name) camera into pairing mode to link remote shutter/record."
+        case .testChart:
+            infoLabel.text = "Synthetic color/exposure test chart (for offline scope testing only)."
         }
     }
 
     @objc private func applyTapped() {
         settings.brand = CameraBrand(rawValue: brandControl.selectedSegmentIndex) ?? .canon
-        settings.mode = ConnectionMode(rawValue: modeControl.selectedSegmentIndex) ?? .demo
+        settings.canonProtocol = CanonWiFiProtocol(rawValue: canonProtoControl.selectedSegmentIndex) ?? .ptpIP
+        settings.mode = ConnectionMode(rawValue: modeControl.selectedSegmentIndex) ?? .wifi
         settings.host = hostField.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? (hostField.text!.trimmingCharacters(in: .whitespacesAndNewlines))
+            ? hostField.text!.trimmingCharacters(in: .whitespacesAndNewlines)
             : settings.brand.defaultHost
-        settings.port = Int(portField.text ?? "") ?? settings.brand.defaultPort
+        settings.port = Int(portField.text ?? "") ?? (settings.brand == .canon ? settings.canonProtocol.defaultPort : settings.brand.defaultPort)
+        settings.autoReconnect = autoReconnectSwitch.isOn
         settings.zebraThreshold = zebraSlider.value
         settings.peakingColor = PeakingColor(rawValue: peakingColorControl.selectedSegmentIndex) ?? .green
         settings.anamorphic = AnamorphicMode(rawValue: anamorphicControl.selectedSegmentIndex) ?? .off
