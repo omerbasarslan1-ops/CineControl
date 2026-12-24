@@ -43,9 +43,10 @@ final class USBCameraClient: NSObject {
         let browser = ICDeviceBrowser()
         browser.delegate = self
         if #available(iOS 15.2, *) {
-            browser.browsedDeviceTypeMask = [.camera, .local]
-        } else {
-            browser.browsedDeviceTypeMask = .camera
+            let rawMask = ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue
+            if let mask = ICDeviceTypeMask(rawValue: rawMask) {
+                browser.browsedDeviceTypeMask = mask
+            }
         }
         _browser = browser
         browser.start()
@@ -94,15 +95,7 @@ extension USBCameraClient: ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
             self.delegate?.usbDidUpdateStatus("USB: \(name)", isConnected: true)
         }
 
-        if #available(iOS 14.0, *) {
-            camera.requestControlAuthorization { status in
-                if status == .authorized {
-                    camera.requestOpenSession()
-                }
-            }
-        } else {
-            camera.requestOpenSession()
-        }
+        camera.requestOpenSession()
     }
 
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
