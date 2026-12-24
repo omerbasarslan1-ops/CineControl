@@ -1,0 +1,38 @@
+name: CineControl
+options:
+  bundleIdPrefix: com.cinecontrol
+  deploymentTarget:
+    iOS: "12.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: "NO"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    PROVISIONING_PROFILE_SPECIFIER: ""
+
+targets:
+  CineControl:
+    type: application
+    platform: iOS
+    deploymentTarget: "12.0"
+    sources:
+      - path: CineControl
+        excludes:
+          - "**/*.md"
+    info:
+      path: CineControl/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cinecontrol.app
+        PRODUCT_NAME: CineControl
+        INFOPLIST_FILE: CineControl/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+        CLANG_ENABLE_MODULES: "YES"
+        SUPPORTS_MACCATALYST: "NO"
