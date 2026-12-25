@@ -182,6 +182,33 @@ final class CCAPIClient: CameraTransportProtocol {
         }.resume()
     }
 
+    func takePhoto() {
+        guard let url = URL(string: "\(baseURL)/ccapi/ver100/shooting/control/shutterbutton") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["af": true])
+        session.dataTask(with: req) { [weak self] _, response, error in
+            guard let self = self else { return }
+            if error != nil || !((200...299).contains((response as? HTTPURLResponse)?.statusCode ?? 0)) {
+                DispatchQueue.main.async {
+                    self.delegate?.transportDidFailWithError("CCAPI photo shutter failed")
+                }
+            }
+        }.resume()
+    }
+
+    func focus(step: Int) {
+        let size = min(max(abs(step), 1), 3)
+        let dir = (step < 0 ? "near" : "far") + "\(size)"
+        guard let url = URL(string: "\(baseURL)/ccapi/ver100/shooting/control/drivefocus") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["value": dir])
+        session.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
     func triggerAF() {
         guard let url = URL(string: "\(baseURL)/ccapi/ver100/shooting/control/shutterbutton") else { return }
         var req = URLRequest(url: url)
