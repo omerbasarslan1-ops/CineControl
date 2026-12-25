@@ -1,8 +1,8 @@
 import UIKit
 
-/// CineControl v3.0 — Real-Camera-First Pro Cinema Monitor (iOS 12.5.8 to iOS 26).
-/// Opens directly onto real Canon EOS R8 Wi-Fi (PTP/IP 15740 or CCAPI 8080) with
-/// full-screen clean feed toggle, adaptive 4:3/iPhone layouts, and 30+ minute keep-alive.
+/// CineControl v4.0 — Real-Camera-First Pro Cinema Monitor (iOS 12.5.8 to iOS 26).
+/// Adds USB-C/UVC live receiver, Canon PTP-over-USB control, real Sony Live View stream decoder,
+/// one-tap Wi-Fi <-> USB-C toggle, AF half-press button, pulsing FULL-screen tally dot, and SIGPIPE fixes.
 final class MonitorViewController: UIViewController {
 
     // MARK: - Transports & Engines
@@ -45,6 +45,7 @@ final class MonitorViewController: UIViewController {
     private let thermalLabel = UILabel()
     private let batteryLabel = UILabel()
     private let tallyBadge = UILabel()
+    private let quickUSBButton = UIButton(type: .system)
     private let fullScreenButton = UIButton(type: .system)
     private let reportButton = UIButton(type: .system)
     private let settingsButton = UIButton(type: .system)
@@ -57,8 +58,8 @@ final class MonitorViewController: UIViewController {
     private let peakingImageView = UIImageView()
     private let guideOverlay = AspectGuideOverlayView()
     private let audioMeter = AudioMeterView()
+    private let fullScreenTallyDot = UIView()
 
-    // Waiting-for-camera overlay (replaces fake demo feed!)
     private let waitingOverlay = UIView()
     private let waitingTitle = UILabel()
     private let waitingDetail = UILabel()
@@ -74,6 +75,7 @@ final class MonitorViewController: UIViewController {
     private let isoButton = ControlPillButton(caption: "ISO", value: "800")
     private let wbButton = ControlPillButton(caption: "WB", value: "5600K")
 
+    private let afButton = ControlPillButton(caption: "FOCUS", value: "AF")
     private let zebraToggle = ControlPillButton(caption: "ZEBRA", value: "95%")
     private let falseColorToggle = ControlPillButton(caption: "F.COLOR", value: "OFF")
     private let peakingToggle = ControlPillButton(caption: "PEAK", value: "OFF")
@@ -133,8 +135,6 @@ final class MonitorViewController: UIViewController {
         stopAllTransports()
     }
 
-    // MARK: - UI Construction
-
     private func buildUI() {
         topBar.backgroundColor = MonitorPalette.surface
         topBar.layer.borderColor = MonitorPalette.border.cgColor
@@ -178,10 +178,11 @@ final class MonitorViewController: UIViewController {
         tallyBadge.clipsToBounds = true
         tallyBadge.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            tallyBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 112),
+            tallyBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
             tallyBadge.heightAnchor.constraint(equalToConstant: 26)
         ])
 
+        styleHeaderButton(quickUSBButton, title: "USB-C", color: MonitorPalette.accentCyan)
         styleHeaderButton(fullScreenButton, title: "FULL", color: MonitorPalette.textPrimary)
         styleHeaderButton(reportButton, title: "RPT 0", color: MonitorPalette.accentCyan)
         styleHeaderButton(settingsButton, title: "CONFIG", color: MonitorPalette.accentAmber)
@@ -189,8 +190,8 @@ final class MonitorViewController: UIViewController {
         let leftHUD = UIStackView(arrangedSubviews: [brandBadge, statusDot, statusLabel, thermalLabel])
         leftHUD.axis = .horizontal; leftHUD.alignment = .center; leftHUD.spacing = 6
 
-        let rightHUD = UIStackView(arrangedSubviews: [batteryLabel, fullScreenButton, reportButton, settingsButton])
-        rightHUD.axis = .horizontal; rightHUD.alignment = .center; rightHUD.spacing = 6
+        let rightHUD = UIStackView(arrangedSubviews: [batteryLabel, quickUSBButton, fullScreenButton, reportButton, settingsButton])
+        rightHUD.axis = .horizontal; rightHUD.alignment = .center; rightHUD.spacing = 5
 
         let topContent = UIStackView(arrangedSubviews: [leftHUD, tallyBadge, rightHUD])
         topContent.axis = .horizontal
@@ -206,7 +207,6 @@ final class MonitorViewController: UIViewController {
             topContent.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
         ])
 
-        // Preview Canvas
         previewContainer.backgroundColor = .black
         previewContainer.layer.cornerRadius = 10
         previewContainer.layer.borderWidth = 2
@@ -225,7 +225,6 @@ final class MonitorViewController: UIViewController {
             pin(iv, to: previewTransformView)
         }
 
-        // Waiting-for-real-camera overlay
         waitingOverlay.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.06, alpha: 0.90)
         waitingOverlay.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.addSubview(waitingOverlay)
@@ -264,6 +263,18 @@ final class MonitorViewController: UIViewController {
         previewContainer.addSubview(guideOverlay)
         pin(guideOverlay, to: previewContainer)
 
+        fullScreenTallyDot.backgroundColor = MonitorPalette.accentRed
+        fullScreenTallyDot.layer.cornerRadius = 7
+        fullScreenTallyDot.isHidden = true
+        fullScreenTallyDot.translatesAutoresizingMaskIntoConstraints = false
+        previewContainer.addSubview(fullScreenTallyDot)
+        NSLayoutConstraint.activate([
+            fullScreenTallyDot.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 14),
+            fullScreenTallyDot.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -14),
+            fullScreenTallyDot.widthAnchor.constraint(equalToConstant: 14),
+            fullScreenTallyDot.heightAnchor.constraint(equalToConstant: 14)
+        ])
+
         audioMeter.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.addSubview(audioMeter)
         NSLayoutConstraint.activate([
@@ -283,13 +294,11 @@ final class MonitorViewController: UIViewController {
         previewContainer.addGestureRecognizer(doubleTap)
         previewContainer.addGestureRecognizer(singleTap)
 
-        // Exposure Strip
         expStrip.axis = .horizontal
         expStrip.spacing = 6
         expStrip.distribution = .fillEqually
         [fpsButton, shutterButton, apertureButton, isoButton, wbButton].forEach { expStrip.addArrangedSubview($0) }
 
-        // Scopes Dock
         bottomScopesStack.axis = .horizontal
         bottomScopesStack.spacing = 8
         bottomScopesStack.distribution = .fillEqually
@@ -298,7 +307,6 @@ final class MonitorViewController: UIViewController {
         scopeHeightConstraint = bottomScopesStack.heightAnchor.constraint(equalToConstant: 108)
         scopeHeightConstraint?.isActive = true
 
-        // Record Button
         recordButton.backgroundColor = UIColor(white: 0.14, alpha: 1.0)
         recordButton.layer.cornerRadius = 32
         recordButton.layer.borderWidth = 3
@@ -326,14 +334,17 @@ final class MonitorViewController: UIViewController {
         NSLayoutConstraint.activate([
             recordButton.centerXAnchor.constraint(equalTo: recWrap.centerXAnchor),
             recordButton.centerYAnchor.constraint(equalTo: recWrap.centerYAnchor),
-            recWrap.heightAnchor.constraint(greaterThanOrEqualToConstant: 72)
+            recWrap.heightAnchor.constraint(greaterThanOrEqualToConstant: 70)
         ])
 
+        afButton.activeColor = MonitorPalette.accentCyan
+        let row0 = UIStackView(arrangedSubviews: [afButton, scopeModeToggle])
+        row0.axis = .horizontal; row0.spacing = 6; row0.distribution = .fillEqually
         let row1 = UIStackView(arrangedSubviews: [zebraToggle, falseColorToggle])
         row1.axis = .horizontal; row1.spacing = 6; row1.distribution = .fillEqually
-        let row2 = UIStackView(arrangedSubviews: [peakingToggle, scopeModeToggle])
+        let row2 = UIStackView(arrangedSubviews: [peakingToggle, guideToggle])
         row2.axis = .horizontal; row2.spacing = 6; row2.distribution = .fillEqually
-        let row3 = UIStackView(arrangedSubviews: [guideToggle, anamorphicToggle])
+        let row3 = UIStackView(arrangedSubviews: [anamorphicToggle])
         row3.axis = .horizontal; row3.spacing = 6; row3.distribution = .fillEqually
 
         falseColorToggle.activeColor = MonitorPalette.accentMagenta
@@ -343,6 +354,7 @@ final class MonitorViewController: UIViewController {
         rightRailStack.axis = .vertical
         rightRailStack.spacing = 6
         rightRailStack.addArrangedSubview(recWrap)
+        rightRailStack.addArrangedSubview(row0)
         rightRailStack.addArrangedSubview(row1)
         rightRailStack.addArrangedSubview(row2)
         rightRailStack.addArrangedSubview(row3)
@@ -374,13 +386,13 @@ final class MonitorViewController: UIViewController {
 
     private func styleHeaderButton(_ btn: UIButton, title: String, color: UIColor) {
         btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = MonitorPalette.monoFont(size: 10.5, weight: .bold)
+        btn.titleLabel?.font = MonitorPalette.monoFont(size: 10, weight: .bold)
         btn.setTitleColor(color, for: .normal)
         btn.backgroundColor = color.withAlphaComponent(0.14)
         btn.layer.cornerRadius = 6
         btn.layer.borderWidth = 1
         btn.layer.borderColor = color.withAlphaComponent(0.45).cgColor
-        btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
+        btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 7, bottom: 5, right: 7)
     }
 
     private func pin(_ child: UIView, to parent: UIView) {
@@ -399,6 +411,7 @@ final class MonitorViewController: UIViewController {
         rightRailStack.isHidden = isFull
         bottomScopesStack.isHidden = isFull || (!settings.showWaveform && !settings.showHistogram)
         fullScreenButton.setTitle(isFull ? "HUD" : "FULL", for: .normal)
+        fullScreenTallyDot.isHidden = !(isFull && exposure.isRecording)
 
         let isPortrait = size.height > size.width
         let aspect = max(size.width, size.height) / max(1, min(size.width, size.height))
@@ -416,15 +429,18 @@ final class MonitorViewController: UIViewController {
 
         waveformView.isHidden = !settings.showWaveform
         histogramView.isHidden = !settings.showHistogram
+        quickUSBButton.setTitle(settings.mode == .usb ? "WI-FI" : "USB-C", for: .normal)
     }
 
     private func wireActions() {
+        quickUSBButton.addTarget(self, action: #selector(toggleQuickUSB), for: .touchUpInside)
         fullScreenButton.addTarget(self, action: #selector(toggleFullScreen), for: .touchUpInside)
         settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
         reportButton.addTarget(self, action: #selector(openReport), for: .touchUpInside)
         retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
         recordButton.addTarget(self, action: #selector(recordTapped), for: .touchUpInside)
 
+        afButton.addTarget(self, action: #selector(afTapped), for: .touchUpInside)
         zebraToggle.addTarget(self, action: #selector(toggleZebra), for: .touchUpInside)
         falseColorToggle.addTarget(self, action: #selector(toggleFalseColor), for: .touchUpInside)
         peakingToggle.addTarget(self, action: #selector(togglePeaking), for: .touchUpInside)
@@ -438,8 +454,6 @@ final class MonitorViewController: UIViewController {
         isoButton.addTarget(self, action: #selector(pickISO), for: .touchUpInside)
         wbButton.addTarget(self, action: #selector(pickWB), for: .touchUpInside)
     }
-
-    // MARK: - Connection Management
 
     private func syncExposureWithBrand() {
         exposure.brand = settings.brand
@@ -467,6 +481,7 @@ final class MonitorViewController: UIViewController {
         hasReceivedRealFrame = false
         syncExposureWithBrand()
         UIApplication.shared.isIdleTimerDisabled = true
+        quickUSBButton.setTitle(settings.mode == .usb ? "WI-FI" : "USB-C", for: .normal)
 
         switch settings.mode {
         case .wifi:
@@ -483,13 +498,13 @@ final class MonitorViewController: UIViewController {
             transport.connect()
         case .usb:
             showWaitingOverlay(
-                title: "USB CAMERA SCAN",
+                title: "USB-C / UVC SCAN",
                 detail: USBCameraClient.isSupportedOnDevice
-                    ? "Connect your \(settings.brand.name) camera via USB adapter/cable."
-                    : "iOS 12.5.8 doesn't support USB PTP. Switch to Wi-Fi (PTP/IP 15740) in CONFIG."
+                    ? "Connect \(settings.brand.name) via USB-C data cable, Lightning-to-USB-3 adapter, or HDMI-to-USB-C capture card (iOS 17+)."
+                    : "iOS 12.5.8 doesn't support USB PTP or UVC. Tap WI-FI to use Canon PTP/IP (15740) on iPad mini 2."
             )
-            updateStatus("USB SCAN…", color: MonitorPalette.accentCyan)
-            usbClient.startScanning()
+            updateStatus("USB-C SCAN…", color: MonitorPalette.accentCyan)
+            usbClient.startScanning(for: settings.brand)
         case .bluetooth:
             showWaitingOverlay(
                 title: "BLUETOOTH SCAN",
@@ -543,7 +558,8 @@ final class MonitorViewController: UIViewController {
         apertureButton.setValue(exposure.aperture)
         isoButton.setValue(exposure.iso)
         wbButton.setValue(exposure.whiteBalance)
-        batteryLabel.text = "BAT \(exposure.batteryText)"
+        let cardSuffix = exposure.cardRemaining == "--" ? "" : "  \(exposure.cardRemaining)"
+        batteryLabel.text = "BAT \(exposure.batteryText)\(cardSuffix)"
         reportButton.setTitle("RPT \(takeLog.count)", for: .normal)
     }
 
@@ -574,9 +590,7 @@ final class MonitorViewController: UIViewController {
     }
 
     private func ingestFrame(_ image: UIImage) {
-        if !waitingOverlay.isHidden {
-            waitingOverlay.isHidden = true
-        }
+        if !waitingOverlay.isHidden { waitingOverlay.isHidden = true }
         hasReceivedRealFrame = true
         previewImageView.image = image
 
@@ -610,7 +624,23 @@ final class MonitorViewController: UIViewController {
         }
     }
 
-    // MARK: - Actions
+    @objc private func toggleQuickUSB() {
+        settings.mode = (settings.mode == .usb) ? .wifi : .usb
+        settings.save()
+        startCurrentMode()
+    }
+
+    @objc private func afTapped() {
+        afButton.isActiveTool = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            self.afButton.isActiveTool = false
+        }
+        switch settings.mode {
+        case .wifi: activeWiFiTransport.triggerAF()
+        case .usb: usbClient.triggerAF()
+        default: break
+        }
+    }
 
     @objc private func retryTapped() { startCurrentMode() }
 
@@ -658,11 +688,13 @@ final class MonitorViewController: UIViewController {
         switch settings.mode {
         case .wifi:
             activeWiFiTransport.toggleRecording()
+        case .usb:
+            usbClient.toggleRecording()
         case .bluetooth:
             bleClient.sendRecordTrigger(start: !exposure.isRecording)
             exposure.isRecording.toggle()
             updateRecordingUI()
-        case .usb, .testChart:
+        case .testChart:
             exposure.isRecording.toggle()
             updateRecordingUI()
         }
@@ -675,6 +707,7 @@ final class MonitorViewController: UIViewController {
             self.recordInner.transform = rec ? CGAffineTransform(scaleX: 0.72, y: 0.72) : .identity
             self.previewContainer.layer.borderColor = rec ? MonitorPalette.accentRed.cgColor : MonitorPalette.border.cgColor
         }
+        fullScreenTallyDot.isHidden = !(settings.layoutMode == .fullScreen && rec)
         if rec {
             recSeconds = 0
             tallyBadge.backgroundColor = MonitorPalette.accentRed
@@ -685,10 +718,16 @@ final class MonitorViewController: UIViewController {
                 guard let self = self else { return }
                 self.recSeconds += 1
                 self.updateTallyClock()
+                if self.settings.layoutMode == .fullScreen {
+                    UIView.animate(withDuration: 0.35) {
+                        self.fullScreenTallyDot.alpha = (self.recSeconds % 2 == 0) ? 1.0 : 0.3
+                    }
+                }
             }
         } else {
             recTimer?.invalidate()
             recTimer = nil
+            fullScreenTallyDot.alpha = 1.0
             tallyBadge.backgroundColor = MonitorPalette.surfaceElevated
             tallyBadge.textColor = MonitorPalette.textPrimary
             tallyBadge.text = "STBY 00:00:00"
@@ -779,33 +818,32 @@ final class MonitorViewController: UIViewController {
     }
 }
 
-// MARK: - Delegates
-
 extension MonitorViewController: CameraTransportDelegate {
     func transportDidUpdateStatus(_ status: String, isConnected: Bool) {
         updateStatus(status, color: isConnected ? MonitorPalette.accentGreen : MonitorPalette.accentAmber)
         if isConnected { waitingOverlay.isHidden = hasReceivedRealFrame }
     }
-
-    func transportDidReceiveFrame(_ image: UIImage) {
-        ingestFrame(image)
-    }
-
+    func transportDidReceiveFrame(_ image: UIImage) { ingestFrame(image) }
     func transportDidUpdateState(_ state: CameraExposureState) {
         let recChanged = state.isRecording != exposure.isRecording
         exposure = state
         refreshHUDLabels()
         if recChanged { updateRecordingUI() }
     }
-
-    func transportDidFailWithError(_ message: String) {
-        showAlert(message)
-    }
+    func transportDidFailWithError(_ message: String) { showAlert(message) }
 }
 
 extension MonitorViewController: USBCameraClientDelegate {
     func usbDidUpdateStatus(_ status: String, isConnected: Bool) {
         updateStatus(status, color: isConnected ? MonitorPalette.accentGreen : MonitorPalette.accentAmber)
+        if isConnected { waitingOverlay.isHidden = hasReceivedRealFrame }
+    }
+    func usbDidReceiveFrame(_ image: UIImage) { ingestFrame(image) }
+    func usbDidUpdateState(_ state: CameraExposureState) {
+        let recChanged = state.isRecording != exposure.isRecording
+        exposure = state
+        refreshHUDLabels()
+        if recChanged { updateRecordingUI() }
     }
     func usbDidFailWithError(_ message: String) { showAlert(message) }
 }
