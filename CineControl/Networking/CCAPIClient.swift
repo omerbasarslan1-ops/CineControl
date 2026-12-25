@@ -1,7 +1,7 @@
 import UIKit
 
 /// Canon EOS R8 / R5 / R6 / R10 / R50 CCAPI client over Wi-Fi (HTTP port 8080, iOS 12–26).
-/// Includes battery/storage polling and auto-reconnect heartbeat for 30+ minute recording sessions.
+/// v4.0: Adds storage/card polling, real AF half-press trigger, and auto-reconnect heartbeat.
 final class CCAPIClient: CameraTransportProtocol {
 
     weak var delegate: CameraTransportDelegate?
@@ -112,11 +112,22 @@ final class CCAPIClient: CameraTransportProtocol {
             session.dataTask(with: url) { [weak self] data, _, _ in
                 guard let self = self,
                       let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-                if let level = json["level"] as? String {
-                    self.state.batteryText = level.uppercased()
-                    DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
-                }
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let level = json["level"] as? String else { return }
+                self.state.batteryText = level.uppercased()
+                DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
+            }.resume()
+        }
+        if let url = URL(string: "\(baseURL)/ccapi/ver100/devicestatus/storage") {
+            session.dataTask(with: url) { [weak self] data, _, _ in
+                guard let self = self,
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let list = json["storagelist"] as? [[String: Any]],
+                      let first = list.first,
+                      let remain = first["contentsnumber"] as? Int else { return }
+                self.state.cardRemaining = "\(remain)f"
+                DispatchQueue.main.async { self.delegate?.transportDidUpdateState(self.state) }
             }.resume()
         }
     }
@@ -167,6 +178,23 @@ final class CCAPIClient: CameraTransportProtocol {
                 DispatchQueue.main.async {
                     self.delegate?.transportDidFailWithError("Canon CCAPI record failed. Switch EOS body to Movie mode.")
                 }
+            }
+        }.resume()
+    }
+
+    func triggerAF() {
+        guard let url = URL(string: "\(baseURL)/ccapi/ver100/shooting/control/shutterbutton") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["action": "half_press", "af": true])
+        session.dataTask(with: req) { [weak self] _, _, _ in
+            self?.queue.asyncAfter(deadline: .now() + 0.45) {
+                var rel = URLRequest(url: url)
+                rel.httpMethod = "POST"
+                rel.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                rel.httpBody = try? JSONSerialization.data(withJSONObject: ["action": "release", "af": false])
+                self?.session.dataTask(with: rel) { _, _, _ in }.resume()
             }
         }.resume()
     }

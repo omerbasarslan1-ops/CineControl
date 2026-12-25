@@ -1,7 +1,7 @@
 import UIKit
 import Foundation
 
-/// Fujifilm X / GFX Wi-Fi PTP/IP client (TCP port 55740).
+/// Fujifilm X / GFX Wi-Fi PTP/IP client (TCP port 55740) — v4.0 with SO_NOSIGPIPE safety.
 final class FujifilmClient: CameraTransportProtocol {
 
     weak var delegate: CameraTransportDelegate?
@@ -68,6 +68,8 @@ final class FujifilmClient: CameraTransportProtocol {
 
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return -1 }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: 3, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))

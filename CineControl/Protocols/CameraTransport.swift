@@ -15,5 +15,10 @@ protocol CameraTransportProtocol: AnyObject {
     func connect()
     func stop()
     func toggleRecording()
+    func triggerAF()
     func setParameter(path: String, value: String)
+}
+
+extension CameraTransportProtocol {
+    func triggerAF() {}
 }

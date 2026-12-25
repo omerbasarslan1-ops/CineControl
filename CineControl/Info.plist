@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.0.0</string>
+	<string>4.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIRequiresFullScreen</key>
@@ -53,7 +53,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CineControl connects directly to Canon, Sony, Fujifilm, and Panasonic cameras over local Wi-Fi (PTP/IP and HTTP) for real live view and remote recording.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>CineControl uses external camera access to communicate with USB-connected cameras on iOS 13 and newer.</string>
+	<string>CineControl uses USB-C / external camera access for live view, UVC capture cards, and PTP camera control on supported iOS versions.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>CineControl uses Bluetooth Low Energy to discover nearby cameras and trigger remote recording.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

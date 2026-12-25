@@ -1,14 +1,13 @@
-# CineControl v3.0 — Real-Camera-First Cinema Monitor (iOS 12.5.8–26)
+# CineControl v4.0 — Real-Camera Cinema Monitor (iOS 12.5.8–26)
 
-## What's New in v3.0
-- **Real Camera First (NO demo on launch):** Opens straight into **Canon EOS R8 Wi-Fi (PTP/IP port `15740`)**—identifying itself to the camera as **`CineControl iPhone`**, just like Canon's official Camera Connect app.
-- **Dual Canon Wi-Fi Engines:**
-  - **PTP/IP (port `15740`, default):** Works without CCAPI activation. Sends `OpenSession`, `SetRemoteMode`, `SetEventMode`, enables Live View output (`0xD1B0`), streams real JPEG viewfinder frames (`0x9153`), and toggles movie recording (`0xD1B8`).
-  - **CCAPI (port `8080`):** Optional HTTP REST mode for CCAPI-activated Canon bodies with live battery polling.
-- **Built for 30+ Minute Continuous Shoots:**
-  - `isIdleTimerDisabled = true` keeps your iPad mini 2 / iPhone 13 screen awake.
-  - Continuous keep-alive heartbeat + automatic reconnect if Wi-Fi blips.
-  - On-screen thermal monitor (`TEMP OK` / `WARM` / `HOT!`).
-- **Full-Screen Adaptable Layouts:**
-  - Tap **`FULL`** (or single-tap the live view canvas) for edge-to-edge full-screen clean feed on both **4:3 iPad mini 2** and **iPhone 13 (iOS 26)**.
-- **Pre-fixed for Xcode 16.4:** `USBCameraClient.swift` and the fast `curl` prebuilt XcodeGen GitHub Actions workflow are already baked in.
+## What's New in v4.0
+- **Real USB-C / UVC Live View Receiver (`USBCameraClient.swift`):**
+  - **iOS 17–26:** Automatically detects external **UVC / HDMI-to-USB-C capture cards** (`AVCaptureDevice.DeviceType.external`) and feeds real live video straight into Zebra, False Color, Peaking, Waveform, RGB Parade, and Histogram scopes.
+  - **iOS 13–26:** Canon EOS **PTP-over-USB** live view session (`0x9114` / `0x9115` / `0xD1B0` / `0x9153`), real movie record (`0xD1B8`), and real AF half-press (`0x9128`/`0x9129`).
+  - **One-tap `USB-C` / `WI-FI` button** in the top bar.
+- **Real Sony Live View Stream Decoder (`SonyAPIClient.swift`):** Binary Sony header parser (`0xFF 0x01` + 128-byte payload header) + AF half-press.
+- **Canon Bug Fixes & Reliability:**
+  - `SO_NOSIGPIPE` added to all POSIX sockets so Wi-Fi blips never crash the app during 30+ minute shoots.
+  - Fixed `setEOSProperty` packet draining on Canon EOS PTP/IP (`15740`).
+  - Added CCAPI storage/card remaining polling + real AF half-press trigger.
+- **Pro Monitor Upgrades:** Real **`AF`** button on the rail, pulsing red tally dot in **`FULL`** screen mode, and version bumped to `4.0.0`.
