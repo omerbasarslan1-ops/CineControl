@@ -177,6 +177,8 @@ final class AspectGuideOverlayView: UIView {
 
     var guide: AspectGuide = .ratio16x9 { didSet { setNeedsDisplay() } }
     var showSafeAreas: Bool = false { didSet { setNeedsDisplay() } }
+    var showLevel: Bool = false { didSet { setNeedsDisplay() } }
+    var rollAngleRadians: CGFloat = 0 { didSet { if showLevel { setNeedsDisplay() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -254,6 +256,45 @@ final class AspectGuideOverlayView: UIView {
             ctx.stroke(rect.insetBy(dx: rect.width * 0.05, dy: rect.height * 0.05))
             ctx.stroke(rect.insetBy(dx: rect.width * 0.10, dy: rect.height * 0.10))
             ctx.setLineDash(phase: 0, lengths: [])
+        }
+
+        if showLevel {
+            let cx = rect.midX
+            let cy = rect.midY
+            let halfLen: CGFloat = min(90, rect.width * 0.18)
+            let deg = rollAngleRadians * 180.0 / CGFloat.pi
+            let isLevel = abs(deg) <= 1.2
+            let color = isLevel ? MonitorPalette.accentGreen : MonitorPalette.accentAmber
+
+            // Static outer reference ticks
+            ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.45).cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.move(to: CGPoint(x: cx - halfLen - 16, y: cy))
+            ctx.addLine(to: CGPoint(x: cx - halfLen - 4, y: cy))
+            ctx.move(to: CGPoint(x: cx + halfLen + 4, y: cy))
+            ctx.addLine(to: CGPoint(x: cx + halfLen + 16, y: cy))
+            ctx.strokePath()
+
+            // Rotating horizon line
+            ctx.saveGState()
+            ctx.translateBy(x: cx, y: cy)
+            ctx.rotate(by: -rollAngleRadians)
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(isLevel ? 2.5 : 1.8)
+            ctx.move(to: CGPoint(x: -halfLen, y: 0))
+            ctx.addLine(to: CGPoint(x: -18, y: 0))
+            ctx.move(to: CGPoint(x: 18, y: 0))
+            ctx.addLine(to: CGPoint(x: halfLen, y: 0))
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            let text = String(format: "%+.1f°", deg) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: MonitorPalette.monoFont(size: 10, weight: .bold),
+                .foregroundColor: color
+            ]
+            let sz = text.size(withAttributes: attrs)
+            text.draw(at: CGPoint(x: cx - sz.width / 2.0, y: cy + 16), withAttributes: attrs)
         }
     }
 }
