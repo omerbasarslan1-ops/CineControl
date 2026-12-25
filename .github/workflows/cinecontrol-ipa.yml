@@ -2,7 +2,7 @@ name: Build Unsigned IPA
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, v5-r8control-combined ]
   workflow_dispatch:
     inputs:
       runner:
@@ -27,6 +27,9 @@ jobs:
         run: |
           xcode-select -p
           xcodebuild -version
+
+      - name: Generate AppIcon & LaunchLogo PNGs
+        run: python3 scripts/generate_icons.py
 
       - name: Install XcodeGen (prebuilt, skips Homebrew)
         run: |
