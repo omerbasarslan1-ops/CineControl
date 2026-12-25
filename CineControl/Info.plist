@@ -17,19 +17,19 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>5.0.0</string>
+	<string>5.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
 	<key>UIRequiresFullScreen</key>
 	<true/>
 	<key>UIStatusBarHidden</key>
 	<true/>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
-	<key>UILaunchScreen</key>
-	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
@@ -54,8 +54,10 @@
 	<string>CineControl connects directly to Canon, Sony, Fujifilm, and Panasonic cameras over local Wi-Fi (PTP/IP and HTTP) for real live view and remote recording.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>CineControl uses USB-C / external camera access for live view, UVC capture cards, and PTP camera control on supported iOS versions.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>CineControl saves proxy video clips and digital frame grabs to your Photos library.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>CineControl saves digital frame-grab snapshots directly to your Photos library when you tap SNAP.</string>
+	<string>CineControl saves digital frame-grab snapshots and proxy clips directly to your Photos library.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>CineControl uses Bluetooth Low Energy to discover nearby cameras and trigger remote recording.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
