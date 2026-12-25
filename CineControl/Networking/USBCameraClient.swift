@@ -12,12 +12,9 @@ protocol USBCameraClientDelegate: AnyObject {
     func usbDidFailWithError(_ message: String)
 }
 
-/// Unified USB-C / Lightning-USB Camera Client (v4.0).
-/// 1) On iOS 13.0–26: Discovers Canon/Sony/Fuji/LUMIX cameras via ImageCaptureCore,
-///    opens PTP session, starts Canon Live View (0xD1B0 -> 0x9153 JPEG stream),
-///    and sends real Record (0xD1B8) & AF (0x9128/0x9129) commands over USB-C / USB-3 adapter.
-/// 2) On iPadOS/iOS 17.0–26: Also auto-detects external UVC / HDMI-to-USB-C capture devices.
-/// 3) On iPad mini 2 (iOS 12.5.8): Gracefully informs user to use Wi-Fi PTP/IP or BLE.
+/// Unified USB-C / Lightning-USB Camera Client (v5.2 — iOS 12.5.8 safe).
+/// ImageCaptureCore conformances live in a separate @available(iOS 13.0, *) bridge class
+/// so USBCameraClient has zero ImageCaptureCore protocol metadata on iPad mini 2 (iOS 12.5.8).
 final class USBCameraClient: NSObject {
 
     weak var delegate: USBCameraClientDelegate?
@@ -38,8 +35,7 @@ final class USBCameraClient: NSObject {
         return false
     }
 
-    private var _browser: AnyObject?
-    private var _activeCamera: AnyObject?
+    private var _bridge: AnyObject?
     private var isStreamingPTP = false
     private var ptpTransaction: UInt32 = 0
     private var lastKeepOnTime = Date()
@@ -72,16 +68,9 @@ final class USBCameraClient: NSObject {
 
         // Otherwise scan for native PTP USB camera (Canon / Sony / Fuji / Panasonic)
         #if canImport(ImageCaptureCore)
-        let browser = ICDeviceBrowser()
-        browser.delegate = self
-        if #available(iOS 15.2, *) {
-            let rawMask = ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue
-            if let mask = ICDeviceTypeMask(rawValue: rawMask) {
-                browser.browsedDeviceTypeMask = mask
-            }
-        }
-        _browser = browser
-        browser.start()
+        let bridge = USBPTPBridge(owner: self)
+        _bridge = bridge
+        bridge.start()
         delegate?.usbDidUpdateStatus("USB-C Scanning…", isConnected: false)
         #endif
     }
@@ -91,12 +80,11 @@ final class USBCameraClient: NSObject {
         captureSession?.stopRunning()
         captureSession = nil
         #if canImport(ImageCaptureCore)
-        if #available(iOS 13.0, *), let browser = _browser as? ICDeviceBrowser {
-            browser.stop()
+        if #available(iOS 13.0, *), let bridge = _bridge as? USBPTPBridge {
+            bridge.stop()
         }
         #endif
-        _browser = nil
-        _activeCamera = nil
+        _bridge = nil
     }
 
     // MARK: - USB-C Controls (Canon EOS PTP over USB)
@@ -155,15 +143,8 @@ final class USBCameraClient: NSObject {
 
     func sendPTPCommand(_ commandBytes: Data, outData: Data? = nil, completion: @escaping (Data?, Error?) -> Void) {
         #if canImport(ImageCaptureCore)
-        if #available(iOS 13.0, *), let camera = _activeCamera as? ICCameraDevice {
-            camera.requestSendPTPCommand(commandBytes, outData: outData) { first, second, error in
-                let a = first ?? Data()
-                let b = second ?? Data()
-                let payload = USBCameraClient.isPTPResponseContainer(a) ? b : a
-                DispatchQueue.main.async {
-                    completion(payload.isEmpty ? (first ?? second) : payload, error)
-                }
-            }
+        if #available(iOS 13.0, *), let bridge = _bridge as? USBPTPBridge {
+            bridge.sendPTPCommand(commandBytes, outData: outData, completion: completion)
             return
         }
         #endif
@@ -172,12 +153,51 @@ final class USBCameraClient: NSObject {
         ]))
     }
 
-    private static func isPTPResponseContainer(_ d: Data) -> Bool {
+    fileprivate static func isPTPResponseContainer(_ d: Data) -> Bool {
         guard d.count >= 12 && d.count <= 32 else { return false }
         let i0 = d.startIndex
         let len = UInt32(d[i0]) | (UInt32(d[i0+1]) << 8) | (UInt32(d[i0+2]) << 16) | (UInt32(d[i0+3]) << 24)
         let type = UInt16(d[i0+4]) | (UInt16(d[i0+5]) << 8)
         return type == 3 && Int(len) == d.count
+    }
+
+    // MARK: - Bridge Callbacks
+
+    fileprivate func bridgeDidConnectCamera(name: String) {
+        DispatchQueue.main.async {
+            self.state.modelName = name
+            self.delegate?.usbDidUpdateStatus("USB: \(name)", isConnected: true)
+            self.delegate?.usbDidUpdateState(self.state)
+        }
+    }
+
+    fileprivate func bridgeDidDisconnectCamera() {
+        isStreamingPTP = false
+        DispatchQueue.main.async {
+            self.delegate?.usbDidUpdateStatus("USB Disconnected", isConnected: false)
+        }
+    }
+
+    fileprivate func bridgeDidOpenSession(name: String, error: Error?) {
+        if let error = error {
+            DispatchQueue.main.async {
+                self.delegate?.usbDidFailWithError("USB session error: \(error.localizedDescription)")
+            }
+        } else {
+            DispatchQueue.main.async {
+                self.delegate?.usbDidUpdateStatus("USB Ready (\(name))", isConnected: true)
+            }
+            if state.brand == .canon {
+                startCanonUSBLiveView()
+            }
+        }
+    }
+
+    fileprivate func bridgeDidCloseSession() {
+        isStreamingPTP = false
+        DispatchQueue.main.async {
+            self.delegate?.usbDidUpdateStatus("USB Closed", isConnected: false)
+        }
     }
 
     // MARK: - Canon USB Live View Loop (0x9114 -> 0x9115 -> 0xD1B0 -> 0x9153)
@@ -266,29 +286,36 @@ final class USBCameraClient: NSObject {
                 mediaType: .video,
                 position: .unspecified
             )
-            guard let extCam = discovery.devices.first else { return false }
+            guard let extDevice = discovery.devices.first else { return false }
 
             let session = AVCaptureSession()
             session.beginConfiguration()
-            guard let input = try? AVCaptureDeviceInput(device: extCam),
-                  session.canAddInput(input) else { return false }
+            session.sessionPreset = .hd1280x720
+            guard let input = try? AVCaptureDeviceInput(device: extDevice),
+                  session.canAddInput(input) else {
+                session.commitConfiguration()
+                return false
+            }
             session.addInput(input)
 
             let output = AVCaptureVideoDataOutput()
             output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             output.alwaysDiscardsLateVideoFrames = true
             output.setSampleBufferDelegate(self, queue: videoQueue)
-            guard session.canAddOutput(output) else { return false }
+            guard session.canAddOutput(output) else {
+                session.commitConfiguration()
+                return false
+            }
             session.addOutput(output)
             session.commitConfiguration()
 
             captureSession = session
-            videoQueue.async { session.startRunning() }
-            DispatchQueue.main.async {
-                self.state.modelName = extCam.localizedName
-                self.delegate?.usbDidUpdateStatus("UVC LIVE: \(extCam.localizedName)", isConnected: true)
-                self.delegate?.usbDidUpdateState(self.state)
+            DispatchQueue.global(qos: .userInitiated).async {
+                session.startRunning()
             }
+            state.modelName = extDevice.localizedName
+            delegate?.usbDidUpdateStatus("UVC: \(extDevice.localizedName)", isConnected: true)
+            delegate?.usbDidUpdateState(state)
             return true
         }
         return false
@@ -309,54 +336,76 @@ extension USBCameraClient: AVCaptureVideoDataOutputSampleBufferDelegate {
 
 #if canImport(ImageCaptureCore)
 @available(iOS 13.0, *)
-extension USBCameraClient: ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
+private final class USBPTPBridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
+
+    private weak var owner: USBCameraClient?
+    private var browser: ICDeviceBrowser?
+    private var activeCamera: ICCameraDevice?
+
+    init(owner: USBCameraClient) {
+        self.owner = owner
+        super.init()
+    }
+
+    func start() {
+        let browser = ICDeviceBrowser()
+        browser.delegate = self
+        if #available(iOS 15.2, *) {
+            let rawMask = ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue
+            if let mask = ICDeviceTypeMask(rawValue: rawMask) {
+                browser.browsedDeviceTypeMask = mask
+            }
+        }
+        self.browser = browser
+        browser.start()
+    }
+
+    func stop() {
+        browser?.stop()
+        browser = nil
+        activeCamera = nil
+    }
+
+    func sendPTPCommand(_ commandBytes: Data, outData: Data?, completion: @escaping (Data?, Error?) -> Void) {
+        guard let camera = activeCamera else {
+            completion(nil, NSError(domain: "CineControl.USB", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "USB PTP camera session not active."
+            ]))
+            return
+        }
+        camera.requestSendPTPCommand(commandBytes, outData: outData) { first, second, error in
+            let a = first ?? Data()
+            let b = second ?? Data()
+            let payload = USBCameraClient.isPTPResponseContainer(a) ? b : a
+            DispatchQueue.main.async {
+                completion(payload.isEmpty ? (first ?? second) : payload, error)
+            }
+        }
+    }
 
     func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
         guard let camera = device as? ICCameraDevice else { return }
-        _activeCamera = camera
+        activeCamera = camera
         camera.delegate = self
-
-        let name = camera.name ?? "USB Camera"
-        DispatchQueue.main.async {
-            self.state.modelName = name
-            self.delegate?.usbDidUpdateStatus("USB: \(name)", isConnected: true)
-            self.delegate?.usbDidUpdateState(self.state)
-        }
+        owner?.bridgeDidConnectCamera(name: camera.name ?? "USB Camera")
         camera.requestOpenSession()
     }
 
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
-        if let active = _activeCamera as? ICDevice, active == device {
-            isStreamingPTP = false
-            _activeCamera = nil
-            DispatchQueue.main.async {
-                self.delegate?.usbDidUpdateStatus("USB Disconnected", isConnected: false)
-            }
+        if activeCamera == device {
+            activeCamera = nil
+            owner?.bridgeDidDisconnectCamera()
         }
     }
 
     func didRemove(_ device: ICDevice) {}
 
     func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
-        if let error = error {
-            DispatchQueue.main.async {
-                self.delegate?.usbDidFailWithError("USB session error: \(error.localizedDescription)")
-            }
-        } else {
-            DispatchQueue.main.async {
-                self.delegate?.usbDidUpdateStatus("USB Ready (\(device.name ?? "Camera"))", isConnected: true)
-            }
-            if state.brand == .canon {
-                startCanonUSBLiveView()
-            }
-        }
+        owner?.bridgeDidOpenSession(name: device.name ?? "Camera", error: error)
     }
 
     func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
-        isStreamingPTP = false
-        DispatchQueue.main.async {
-            self.delegate?.usbDidUpdateStatus("USB Closed", isConnected: false)
-        }
+        owner?.bridgeDidCloseSession()
     }
 
     func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
