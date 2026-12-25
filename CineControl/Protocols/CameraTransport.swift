@@ -15,10 +15,15 @@ protocol CameraTransportProtocol: AnyObject {
     func connect()
     func stop()
     func toggleRecording()
+    func takePhoto()
     func triggerAF()
+    /// Negative = focus nearer, positive = focus farther (magnitude 1...3).
+    func focus(step: Int)
     func setParameter(path: String, value: String)
 }
 
 extension CameraTransportProtocol {
+    func takePhoto() {}
     func triggerAF() {}
+    func focus(step: Int) {}
 }
