@@ -41,9 +41,12 @@ final class USBCameraClient: NSObject {
     private var _browser: AnyObject?
     private var _activeCamera: AnyObject?
     private var isStreamingPTP = false
+    private var ptpTransaction: UInt32 = 0
+    private var lastKeepOnTime = Date()
     private var state = CameraExposureState()
     private let ptpQueue = DispatchQueue(label: "com.cinecontrol.usb.ptp", qos: .userInitiated)
 
+    // External UVC capture session (iOS 17+)
     private var captureSession: AVCaptureSession?
     private let videoQueue = DispatchQueue(label: "com.cinecontrol.usb.uvc", qos: .userInteractive)
     private let ciContext = CIContext(options: nil)
@@ -62,8 +65,12 @@ final class USBCameraClient: NSObject {
             return
         }
 
-        if startUVCCaptureIfAvailable() { return }
+        // First try external UVC capture card / UVC camera on iOS 17+
+        if startUVCCaptureIfAvailable() {
+            return
+        }
 
+        // Otherwise scan for native PTP USB camera (Canon / Sony / Fuji / Panasonic)
         #if canImport(ImageCaptureCore)
         let browser = ICDeviceBrowser()
         browser.delegate = self
@@ -92,6 +99,8 @@ final class USBCameraClient: NSObject {
         _activeCamera = nil
     }
 
+    // MARK: - USB-C Controls (Canon EOS PTP over USB)
+
     func toggleRecording() {
         let start = !state.isRecording
         guard #available(iOS 13.0, *) else { return }
@@ -102,6 +111,7 @@ final class USBCameraClient: NSObject {
                 self.state.isRecording = start
                 DispatchQueue.main.async { self.delegate?.usbDidUpdateState(self.state) }
             } else {
+                // Still toggle local tally when using passive UVC capture card
                 if self.captureSession != nil {
                     self.state.isRecording = start
                     DispatchQueue.main.async { self.delegate?.usbDidUpdateState(self.state) }
@@ -114,12 +124,30 @@ final class USBCameraClient: NSObject {
         }
     }
 
+    func takePhoto() {
+        guard #available(iOS 13.0, *) else { return }
+        sendPTPCommand(buildPTPPacket(opcode: 0x9128, params: [1, 0])) { [weak self] _, _ in
+            self?.sendPTPCommand(self?.buildPTPPacket(opcode: 0x9128, params: [2, 0]) ?? Data()) { [weak self] _, _ in
+                self?.sendPTPCommand(self?.buildPTPPacket(opcode: 0x9129, params: [2]) ?? Data()) { [weak self] _, _ in
+                    self?.sendPTPCommand(self?.buildPTPPacket(opcode: 0x9129, params: [1]) ?? Data()) { _, _ in }
+                }
+            }
+        }
+    }
+
+    func focus(step: Int) {
+        guard #available(iOS 13.0, *) else { return }
+        let size = UInt32(min(max(abs(step), 1), 3))
+        let param: UInt32 = step < 0 ? size : (0x8000 | size)
+        sendPTPCommand(buildPTPPacket(opcode: 0x9155, params: [param])) { _, _ in }
+    }
+
     func triggerAF() {
         guard #available(iOS 13.0, *) else { return }
-        let startAF = buildPTPPacket(opcode: 0x9128, params: [1, 0])
-        let stopAF = buildPTPPacket(opcode: 0x9129, params: [1])
+        let startAF = buildPTPPacket(opcode: 0x9154, params: [])
+        let stopAF = buildPTPPacket(opcode: 0x9160, params: [])
         sendPTPCommand(startAF) { [weak self] _, _ in
-            self?.ptpQueue.asyncAfter(deadline: .now() + 0.45) {
+            self?.ptpQueue.asyncAfter(deadline: .now() + 0.65) {
                 self?.sendPTPCommand(stopAF) { _, _ in }
             }
         }
@@ -128,9 +156,12 @@ final class USBCameraClient: NSObject {
     func sendPTPCommand(_ commandBytes: Data, outData: Data? = nil, completion: @escaping (Data?, Error?) -> Void) {
         #if canImport(ImageCaptureCore)
         if #available(iOS 13.0, *), let camera = _activeCamera as? ICCameraDevice {
-            camera.requestSendPTPCommand(commandBytes, outData: outData) { responseData, _, error in
+            camera.requestSendPTPCommand(commandBytes, outData: outData) { first, second, error in
+                let a = first ?? Data()
+                let b = second ?? Data()
+                let payload = USBCameraClient.isPTPResponseContainer(a) ? b : a
                 DispatchQueue.main.async {
-                    completion(responseData, error)
+                    completion(payload.isEmpty ? (first ?? second) : payload, error)
                 }
             }
             return
@@ -141,9 +172,20 @@ final class USBCameraClient: NSObject {
         ]))
     }
 
+    private static func isPTPResponseContainer(_ d: Data) -> Bool {
+        guard d.count >= 12 && d.count <= 32 else { return false }
+        let i0 = d.startIndex
+        let len = UInt32(d[i0]) | (UInt32(d[i0+1]) << 8) | (UInt32(d[i0+2]) << 16) | (UInt32(d[i0+3]) << 24)
+        let type = UInt16(d[i0+4]) | (UInt16(d[i0+5]) << 8)
+        return type == 3 && Int(len) == d.count
+    }
+
+    // MARK: - Canon USB Live View Loop (0x9114 -> 0x9115 -> 0xD1B0 -> 0x9153)
+
     private func startCanonUSBLiveView() {
         let remoteMode = buildPTPPacket(opcode: 0x9114, params: [1])
         let eventMode = buildPTPPacket(opcode: 0x9115, params: [1])
+        lastKeepOnTime = Date()
         sendPTPCommand(remoteMode) { [weak self] _, _ in
             guard let self = self else { return }
             self.sendPTPCommand(eventMode) { [weak self] _, _ in
@@ -159,10 +201,27 @@ final class USBCameraClient: NSObject {
 
     private func pollNextUSBFrame() {
         guard isStreamingPTP else { return }
+        if Date().timeIntervalSince(lastKeepOnTime) > 20.0 {
+            lastKeepOnTime = Date()
+            sendPTPCommand(buildPTPPacket(opcode: 0x911D, params: [])) { _, _ in }
+        }
         let vfCmd = buildPTPPacket(opcode: 0x9153, params: [0x00200000, 0x00, 0x00])
-        sendPTPCommand(vfCmd) { [weak self] _, _ in
+        sendPTPCommand(vfCmd) { [weak self] data, _ in
             guard let self = self, self.isStreamingPTP else { return }
-            self.ptpQueue.asyncAfter(deadline: .now() + 0.06) {
+            var delay: TimeInterval = 0.08
+            if let data = data,
+               let start = data.range(of: Data([0xFF, 0xD8, 0xFF])),
+               let end = data.range(of: Data([0xFF, 0xD9]), options: .backwards),
+               end.upperBound > start.lowerBound {
+                let jpeg = data.subdata(in: start.lowerBound..<end.upperBound)
+                if let img = UIImage(data: jpeg) {
+                    delay = 0.02
+                    DispatchQueue.main.async {
+                        self.delegate?.usbDidReceiveFrame(img)
+                    }
+                }
+            }
+            self.ptpQueue.asyncAfter(deadline: .now() + delay) {
                 self.pollNextUSBFrame()
             }
         }
@@ -181,17 +240,24 @@ final class USBCameraClient: NSObject {
     }
 
     private func buildPTPPacket(opcode: UInt16, params: [UInt32]) -> Data {
+        ptpTransaction &+= 1
         var data = Data()
+        var lenLE = UInt32(12 + 4 * params.count).littleEndian
+        var typeLE = UInt16(1).littleEndian
         var opLE = opcode.littleEndian
+        var txLE = ptpTransaction.littleEndian
+        Swift.withUnsafeBytes(of: &lenLE) { data.append(contentsOf: $0) }
+        Swift.withUnsafeBytes(of: &typeLE) { data.append(contentsOf: $0) }
         Swift.withUnsafeBytes(of: &opLE) { data.append(contentsOf: $0) }
-        var countLE = UInt32(params.count).littleEndian
-        Swift.withUnsafeBytes(of: &countLE) { data.append(contentsOf: $0) }
+        Swift.withUnsafeBytes(of: &txLE) { data.append(contentsOf: $0) }
         for p in params {
             var le = p.littleEndian
             Swift.withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
         }
         return data
     }
+
+    // MARK: - External UVC / HDMI-to-USB-C Capture (iOS 17+)
 
     private func startUVCCaptureIfAvailable() -> Bool {
         if #available(iOS 17.0, *) {
