@@ -2,7 +2,7 @@ import UIKit
 import CoreMotion
 import Photos
 
-/// CineControl v5.0 — Real-Camera-First Pro Cinema Monitor (iOS 12.5.8 to iOS 26).
+/// CineControl v5.1 — Widescreen-Fixed Pro Cinema Monitor (iOS 12.5.8 to iOS 26).
 /// Features: App logo splash reveal, spring UI animations & haptics, non-blocking toast banner,
 /// animated AF focus reticle, Look/LUT preview, virtual horizon level, quick 2x/4x focus mag,
 /// SNAP frame grab with shutter flash, Good-Take star & clip markers, live FPS/resolution telemetry,
@@ -47,8 +47,14 @@ final class MonitorViewController: UIViewController {
     private var isAnalyzing = false
     private var isApplyingLook = false
     private var currentZoom: CGFloat = 1.0
+    private var panOffset = CGPoint.zero
     private var hasReceivedRealFrame = false
     private var lastRawFrame: UIImage?
+    private let timelapseIntervals: [TimeInterval] = [0, 2, 5, 10, 30]
+    private var timelapseIndex = 0
+    private var timelapseTimer: Timer?
+    private var selfTimerWorkItem: DispatchWorkItem?
+    private var selfTimerRemaining = 0
 
     // Stream diagnostics
     private var frameCounter = 0
@@ -123,14 +129,27 @@ final class MonitorViewController: UIViewController {
     private let proxyButton = ControlPillButton(caption: "PHONE", value: "PROXY")
     private let focusNearButton = ControlPillButton(caption: "FOCUS", value: "F-")
     private let focusFarButton = ControlPillButton(caption: "FOCUS", value: "F+")
+    private let flipButton = ControlPillButton(caption: "MIRROR", value: "FLIP")
+    private let timerButton = ControlPillButton(caption: "SELF", value: "10s")
+    private let timelapseButton = ControlPillButton(caption: "TLAPSE", value: "OFF")
 
     private let recordButton = UIButton(type: .custom)
     private let recordInner = UIView()
 
+    private let rootStack = UIStackView()
     private let mainStack = UIStackView()
+    private let rightRailContainer = UIView()
+    private let rightRailScrollView = UIScrollView()
     private let rightRailStack = UIStackView()
     private let bottomScopesStack = UIStackView()
     private var scopeHeightConstraint: NSLayoutConstraint?
+    private var railWidthConstraint: NSLayoutConstraint?
+    private var railHeightConstraint: NSLayoutConstraint?
+    private var rootTopConstraint: NSLayoutConstraint?
+    private var rootLeadConstraint: NSLayoutConstraint?
+    private var rootTrailConstraint: NSLayoutConstraint?
+    private var rootBotConstraint: NSLayoutConstraint?
+    private var recWrapContainer = UIView()
 
     private var didShowLaunchReveal = false
 
@@ -150,6 +169,7 @@ final class MonitorViewController: UIViewController {
         bleClient.delegate = self
         breRemote.delegate = self
 
+        UIDevice.current.isBatteryMonitoringEnabled = true
         syncExposureWithBrand()
         buildUI()
         wireActions()
@@ -185,6 +205,8 @@ final class MonitorViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
         testTimer?.invalidate()
         recTimer?.invalidate()
+        timelapseTimer?.invalidate()
+        selfTimerWorkItem?.cancel()
         motionManager.stopDeviceMotionUpdates()
         stopAllTransports()
     }
@@ -456,7 +478,9 @@ final class MonitorViewController: UIViewController {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handlePreviewTap(_:)))
         singleTap.numberOfTapsRequired = 1
         singleTap.require(toFail: doubleTap)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         previewContainer.addGestureRecognizer(pinch)
+        previewContainer.addGestureRecognizer(pan)
         previewContainer.addGestureRecognizer(doubleTap)
         previewContainer.addGestureRecognizer(singleTap)
 
@@ -497,13 +521,13 @@ final class MonitorViewController: UIViewController {
             recordInner.heightAnchor.constraint(equalToConstant: 42)
         ])
 
-        let recWrap = UIView()
-        recWrap.translatesAutoresizingMaskIntoConstraints = false
-        recWrap.addSubview(recordButton)
+        recWrapContainer.translatesAutoresizingMaskIntoConstraints = false
+        recWrapContainer.addSubview(recordButton)
         NSLayoutConstraint.activate([
-            recordButton.centerXAnchor.constraint(equalTo: recWrap.centerXAnchor),
-            recordButton.centerYAnchor.constraint(equalTo: recWrap.centerYAnchor),
-            recWrap.heightAnchor.constraint(greaterThanOrEqualToConstant: 68)
+            recordButton.centerXAnchor.constraint(equalTo: recWrapContainer.centerXAnchor),
+            recordButton.centerYAnchor.constraint(equalTo: recWrapContainer.centerYAnchor),
+            recWrapContainer.heightAnchor.constraint(equalToConstant: 70),
+            recWrapContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 74)
         ])
 
         afButton.activeColor = MonitorPalette.accentCyan
@@ -519,20 +543,55 @@ final class MonitorViewController: UIViewController {
         proxyButton.activeColor = MonitorPalette.accentRed
         focusNearButton.activeColor = MonitorPalette.accentCyan
         focusFarButton.activeColor = MonitorPalette.accentCyan
+        flipButton.activeColor = MonitorPalette.accentAmber
+        timerButton.activeColor = MonitorPalette.accentCyan
+        timelapseButton.activeColor = MonitorPalette.accentAmber
 
         let row0 = makeRailRow([afButton, magButton])
         let row1 = makeRailRow([focusNearButton, focusFarButton])
-        let row2 = makeRailRow([zebraToggle, falseColorToggle])
-        let row3 = makeRailRow([peakingToggle, guideToggle])
-        let row4 = makeRailRow([scopeModeToggle, anamorphicToggle])
-        let row5 = makeRailRow([lookToggle, levelToggle])
-        let row6 = makeRailRow([snapButton, markerButton])
-        let row7 = makeRailRow([photoButton, proxyButton])
+        let row2 = makeRailRow([photoButton, proxyButton])
+        let row3 = makeRailRow([zebraToggle, falseColorToggle])
+        let row4 = makeRailRow([peakingToggle, guideToggle])
+        let row5 = makeRailRow([scopeModeToggle, anamorphicToggle])
+        let row6 = makeRailRow([lookToggle, levelToggle])
+        let row7 = makeRailRow([snapButton, markerButton])
+        let row8 = makeRailRow([flipButton, timerButton])
+        let row9 = makeRailRow([timelapseButton])
 
         rightRailStack.axis = .vertical
-        rightRailStack.spacing = 4
-        [recWrap, row0, row1, row2, row3, row4, row5, row6, row7].forEach { rightRailStack.addArrangedSubview($0) }
-        rightRailStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 158).isActive = true
+        rightRailStack.spacing = 5
+        rightRailStack.translatesAutoresizingMaskIntoConstraints = false
+        [row0, row1, row2, row3, row4, row5, row6, row7, row8, row9].forEach { rightRailStack.addArrangedSubview($0) }
+
+        rightRailScrollView.showsVerticalScrollIndicator = false
+        rightRailScrollView.showsHorizontalScrollIndicator = false
+        rightRailScrollView.alwaysBounceVertical = true
+        rightRailScrollView.translatesAutoresizingMaskIntoConstraints = false
+        rightRailScrollView.addSubview(rightRailStack)
+
+        NSLayoutConstraint.activate([
+            rightRailStack.topAnchor.constraint(equalTo: rightRailScrollView.topAnchor),
+            rightRailStack.leadingAnchor.constraint(equalTo: rightRailScrollView.leadingAnchor),
+            rightRailStack.trailingAnchor.constraint(equalTo: rightRailScrollView.trailingAnchor),
+            rightRailStack.bottomAnchor.constraint(equalTo: rightRailScrollView.bottomAnchor),
+            rightRailStack.widthAnchor.constraint(equalTo: rightRailScrollView.widthAnchor)
+        ])
+
+        rightRailContainer.translatesAutoresizingMaskIntoConstraints = false
+        rightRailContainer.addSubview(recWrapContainer)
+        rightRailContainer.addSubview(rightRailScrollView)
+        NSLayoutConstraint.activate([
+            recWrapContainer.topAnchor.constraint(equalTo: rightRailContainer.topAnchor),
+            recWrapContainer.leadingAnchor.constraint(equalTo: rightRailContainer.leadingAnchor),
+            recWrapContainer.trailingAnchor.constraint(equalTo: rightRailContainer.trailingAnchor),
+            rightRailScrollView.topAnchor.constraint(equalTo: recWrapContainer.bottomAnchor, constant: 4),
+            rightRailScrollView.leadingAnchor.constraint(equalTo: rightRailContainer.leadingAnchor),
+            rightRailScrollView.trailingAnchor.constraint(equalTo: rightRailContainer.trailingAnchor),
+            rightRailScrollView.bottomAnchor.constraint(equalTo: rightRailContainer.bottomAnchor)
+        ])
+        railWidthConstraint = rightRailContainer.widthAnchor.constraint(equalToConstant: 148)
+        railHeightConstraint = rightRailContainer.heightAnchor.constraint(equalToConstant: 210)
+        railWidthConstraint?.isActive = true
 
         let centerCol = UIStackView(arrangedSubviews: [previewContainer, expStrip, bottomScopesStack])
         centerCol.axis = .vertical
@@ -541,20 +600,25 @@ final class MonitorViewController: UIViewController {
         mainStack.axis = .horizontal
         mainStack.spacing = 8
         mainStack.addArrangedSubview(centerCol)
-        mainStack.addArrangedSubview(rightRailStack)
+        mainStack.addArrangedSubview(rightRailContainer)
 
-        let root = UIStackView(arrangedSubviews: [topBar, mainStack])
-        root.axis = .vertical
-        root.spacing = 6
-        root.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(root)
+        rootStack.axis = .vertical
+        rootStack.spacing = 6
+        rootStack.addArrangedSubview(topBar)
+        rootStack.addArrangedSubview(mainStack)
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rootStack)
 
         let safe = view.safeAreaLayoutGuide
+        rootTopConstraint = rootStack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4)
+        rootLeadConstraint = rootStack.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 6)
+        rootTrailConstraint = rootStack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -6)
+        rootBotConstraint = rootStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -4)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
-            root.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            root.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
-            root.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6)
+            rootTopConstraint!,
+            rootLeadConstraint!,
+            rootTrailConstraint!,
+            rootBotConstraint!
         ])
     }
 
@@ -590,10 +654,18 @@ final class MonitorViewController: UIViewController {
         let isFull = settings.layoutMode == .fullScreen
         topBar.isHidden = isFull
         expStrip.isHidden = isFull
-        rightRailStack.isHidden = isFull
+        rightRailContainer.isHidden = isFull
         bottomScopesStack.isHidden = isFull || (!settings.showWaveform && !settings.showHistogram)
         fullScreenButton.setTitle(isFull ? "HUD" : "FULL", for: .normal)
         fullScreenTallyDot.isHidden = !(isFull && exposure.isRecording)
+
+        // True edge-to-edge full screen when HUD is hidden
+        rootTopConstraint?.constant = isFull ? 0 : 4
+        rootLeadConstraint?.constant = isFull ? 0 : 6
+        rootTrailConstraint?.constant = isFull ? 0 : -6
+        rootBotConstraint?.constant = isFull ? 0 : -4
+        previewContainer.layer.cornerRadius = isFull ? 0 : 10
+        previewContainer.layer.borderWidth = isFull ? 0 : 2
 
         let isPortrait = size.height > size.width
         let aspect = max(size.width, size.height) / max(1, min(size.width, size.height))
@@ -601,12 +673,17 @@ final class MonitorViewController: UIViewController {
 
         if isPortrait {
             mainStack.axis = .vertical
-            rightRailStack.axis = .horizontal
-            scopeHeightConstraint?.constant = 86
+            railWidthConstraint?.isActive = false
+            railHeightConstraint?.constant = isIPadLike ? 220 : 200
+            railHeightConstraint?.isActive = !isFull
+            scopeHeightConstraint?.constant = isIPadLike ? 102 : 76
         } else {
             mainStack.axis = .horizontal
-            rightRailStack.axis = .vertical
-            scopeHeightConstraint?.constant = isIPadLike ? 118 : 80
+            railHeightConstraint?.isActive = false
+            railWidthConstraint?.constant = isIPadLike ? 164 : 138
+            railWidthConstraint?.isActive = !isFull
+            // Keep scopes compact on wide 19.5:9 / 20:9 iPhones so live view dominates
+            scopeHeightConstraint?.constant = isIPadLike ? 114 : 68
         }
 
         waveformView.isHidden = !settings.showWaveform
@@ -638,6 +715,9 @@ final class MonitorViewController: UIViewController {
         proxyButton.addTarget(self, action: #selector(proxyTapped), for: .touchUpInside)
         focusNearButton.addTarget(self, action: #selector(focusNearTapped), for: .touchUpInside)
         focusFarButton.addTarget(self, action: #selector(focusFarTapped), for: .touchUpInside)
+        flipButton.addTarget(self, action: #selector(toggleFlip), for: .touchUpInside)
+        timerButton.addTarget(self, action: #selector(selfTimerTapped), for: .touchUpInside)
+        timelapseButton.addTarget(self, action: #selector(cycleTimelapse), for: .touchUpInside)
 
         fpsButton.addTarget(self, action: #selector(pickFPS), for: .touchUpInside)
         shutterButton.addTarget(self, action: #selector(pickShutter), for: .touchUpInside)
@@ -864,8 +944,14 @@ final class MonitorViewController: UIViewController {
         apertureButton.setValue(exposure.aperture)
         isoButton.setValue(exposure.iso)
         wbButton.setValue(exposure.whiteBalance)
+        let batText: String
+        if exposure.batteryText == "--%" && UIDevice.current.batteryLevel >= 0 {
+            batText = "\(Int(round(UIDevice.current.batteryLevel * 100)))%"
+        } else {
+            batText = exposure.batteryText
+        }
         let cardSuffix = exposure.cardRemaining == "--" ? "" : "  \(exposure.cardRemaining)"
-        batteryLabel.text = "BAT \(exposure.batteryText)\(cardSuffix)"
+        batteryLabel.text = "BAT \(batText)\(cardSuffix)"
         reportButton.setTitle("RPT \(takeLog.count)", for: .normal)
     }
 
@@ -894,11 +980,21 @@ final class MonitorViewController: UIViewController {
         magButton.isActiveTool = currentZoom > 1.01
         magButton.setValue(String(format: "%.1fx", currentZoom))
         markerButton.isActiveTool = exposure.isRecording && currentTakeStarred
+        flipButton.isActiveTool = settings.flipHorizontal
+        let tlSec = Int(timelapseIntervals[timelapseIndex])
+        timelapseButton.isActiveTool = tlSec > 0
+        timelapseButton.setValue(tlSec > 0 ? "\(tlSec)s" : "OFF")
+
+        let maxX = max(0, previewContainer.bounds.width * (currentZoom - 1.0) / 2.0)
+        let maxY = max(0, previewContainer.bounds.height * (currentZoom - 1.0) / 2.0)
+        panOffset.x = min(max(panOffset.x, -maxX), maxX)
+        panOffset.y = min(max(panOffset.y, -maxY), maxY)
 
         let sx = settings.anamorphic.scaleX * currentZoom * (settings.flipHorizontal ? -1 : 1)
         let sy = currentZoom * (settings.flipVertical ? -1 : 1)
-        UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
-            self.previewTransformView.transform = CGAffineTransform(scaleX: sx, y: sy)
+        let tx = CGAffineTransform(translationX: panOffset.x, y: panOffset.y).scaledBy(x: sx, y: sy)
+        UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
+            self.previewTransformView.transform = tx
         })
 
         if !settings.showZebra { zebraImageView.image = nil }
@@ -1052,11 +1148,81 @@ final class MonitorViewController: UIViewController {
         }
     }
 
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard currentZoom > 1.01 else { return }
+        let t = gesture.translation(in: previewContainer)
+        panOffset.x += t.x
+        panOffset.y += t.y
+        gesture.setTranslation(.zero, in: previewContainer)
+        let maxX = max(0, previewContainer.bounds.width * (currentZoom - 1.0) / 2.0)
+        let maxY = max(0, previewContainer.bounds.height * (currentZoom - 1.0) / 2.0)
+        panOffset.x = min(max(panOffset.x, -maxX), maxX)
+        panOffset.y = min(max(panOffset.y, -maxY), maxY)
+        let sx = settings.anamorphic.scaleX * currentZoom * (settings.flipHorizontal ? -1 : 1)
+        let sy = currentZoom * (settings.flipVertical ? -1 : 1)
+        previewTransformView.transform = CGAffineTransform(translationX: panOffset.x, y: panOffset.y).scaledBy(x: sx, y: sy)
+    }
+
     @objc private func resetZoom() {
         hapticLight.impactOccurred()
         currentZoom = 1.0
+        panOffset = .zero
         applyTransformAndToggles()
         showToast("ZOOM 1.0x", color: MonitorPalette.accentAmber, duration: 1.0)
+    }
+
+    @objc private func toggleFlip() {
+        settings.flipHorizontal.toggle()
+        settings.save()
+        applyTransformAndToggles()
+        showToast(settings.flipHorizontal ? "MIRROR ON" : "MIRROR OFF", color: MonitorPalette.accentAmber, duration: 1.0)
+    }
+
+    @objc private func selfTimerTapped() {
+        if selfTimerRemaining > 0 {
+            selfTimerWorkItem?.cancel()
+            selfTimerRemaining = 0
+            timerButton.isActiveTool = false
+            timerButton.setValue("10s")
+            showToast("SELF-TIMER CANCELLED", color: MonitorPalette.textMuted, duration: 1.2)
+            return
+        }
+        selfTimerRemaining = 10
+        timerButton.isActiveTool = true
+        stepSelfTimer()
+    }
+
+    private func stepSelfTimer() {
+        guard selfTimerRemaining > 0 else {
+            timerButton.isActiveTool = false
+            timerButton.setValue("10s")
+            photoTapped()
+            return
+        }
+        timerButton.setValue("\(selfTimerRemaining)s")
+        showToast("PHOTO IN \(selfTimerRemaining)s", color: MonitorPalette.accentCyan, duration: 0.9)
+        selfTimerRemaining -= 1
+        let item = DispatchWorkItem { [weak self] in
+            self?.stepSelfTimer()
+        }
+        selfTimerWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
+    }
+
+    @objc private func cycleTimelapse() {
+        timelapseTimer?.invalidate()
+        timelapseTimer = nil
+        timelapseIndex = (timelapseIndex + 1) % timelapseIntervals.count
+        let interval = timelapseIntervals[timelapseIndex]
+        applyTransformAndToggles()
+        if interval > 0 {
+            showToast("TIMELAPSE EVERY \(Int(interval))s", color: MonitorPalette.accentAmber, duration: 1.6)
+            timelapseTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                self?.photoTapped()
+            }
+        } else {
+            showToast("TIMELAPSE OFF", color: MonitorPalette.textMuted, duration: 1.2)
+        }
     }
 
     @objc private func toggleZebra() { settings.showZebra.toggle(); settings.save(); applyTransformAndToggles() }
