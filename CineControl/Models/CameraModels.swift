@@ -184,6 +184,28 @@ enum AnamorphicMode: Int, CaseIterable, Codable {
     }
 }
 
+enum LookPreset: Int, CaseIterable, Codable {
+    case off = 0
+    case rec709 = 1
+    case monochrome = 2
+    case tealOrange = 3
+    case warmFilm = 4
+
+    var label: String {
+        switch self {
+        case .off: return "OFF"
+        case .rec709: return "709"
+        case .monochrome: return "B&W"
+        case .tealOrange: return "TEAL"
+        case .warmFilm: return "WARM"
+        }
+    }
+
+    func next() -> LookPreset {
+        return LookPreset(rawValue: (self.rawValue + 1) % LookPreset.allCases.count) ?? .off
+    }
+}
+
 enum ScopeDisplayMode: Int, CaseIterable, Codable {
     case lumaWaveform = 0
     case rgbParade = 1
@@ -231,12 +253,37 @@ struct TakeLogEntry: Codable {
     let aperture: String
     let whiteBalance: String
     let codec: String
+    var isGoodTake: Bool = false
+    var markers: [Int] = []
 
     var formattedDuration: String {
         let h = durationSeconds / 3600
         let m = (durationSeconds % 3600) / 60
         let s = durationSeconds % 60
         return String(format: "%02d:%02d:%02d", h, m, s)
+    }
+
+    var formattedMarkers: String {
+        if markers.isEmpty { return "" }
+        return markers.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }.joined(separator: " ")
+    }
+}
+
+enum TakeLogStore {
+    private static let key = "com.cinecontrol.takelog.v5"
+
+    static func load() -> [TakeLogEntry] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let list = try? JSONDecoder().decode([TakeLogEntry].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    static func save(_ takes: [TakeLogEntry]) {
+        if let data = try? JSONEncoder().encode(takes) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 }
 
@@ -258,6 +305,18 @@ struct CameraExposureState {
     var availableAperture: [String] = ["f/1.4", "f/1.8", "f/2.0", "f/2.8", "f/4.0", "f/5.6", "f/8.0", "f/11", "f/16"]
     var availableWB: [String] = ["auto", "3200K", "4300K", "5600K", "6500K", "daylight", "tungsten", "cloudy"]
     var availableFPS: [String] = ["23.98", "24p", "25p", "29.97", "30p", "50p", "60p", "120p"]
+
+    /// Computes approximate cinema shutter angle (e.g., 24p + 1/50 = 173°).
+    var shutterAngleText: String? {
+        let fpsClean = frameRate.replacingOccurrences(of: "p", with: "")
+        guard let fpsVal = Double(fpsClean), fpsVal > 0 else { return nil }
+        guard shutterSpeed.hasPrefix("1/"),
+              let denom = Double(shutterSpeed.dropFirst(2)),
+              denom > 0 else { return nil }
+        let angle = (fpsVal / denom) * 360.0
+        guard angle > 0 && angle <= 360.0 else { return nil }
+        return "\(Int(round(angle)))°"
+    }
 }
 
 struct MonitorSettings: Codable {
@@ -279,19 +338,26 @@ struct MonitorSettings: Codable {
     var scopeMode: ScopeDisplayMode = .lumaWaveform
     var aspectGuide: AspectGuide = .ratio16x9
     var showSafeAreas: Bool = false
+    var showLevel: Bool = false
+    var lookPreset: LookPreset = .off
     var anamorphic: AnamorphicMode = .off
     var flipHorizontal: Bool = false
     var flipVertical: Bool = false
     var confirmBeforeStop: Bool = true
 
-    private static let storageKey = "com.cinecontrol.settings.v3"
+    private static let storageKey = "com.cinecontrol.settings.v5"
+    private static let legacyKey = "com.cinecontrol.settings.v3"
 
     static func load() -> MonitorSettings {
-        guard let data = UserDefaults.standard.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode(MonitorSettings.self, from: data) else {
-            return MonitorSettings()
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode(MonitorSettings.self, from: data) {
+            return decoded
         }
-        return decoded
+        if let data = UserDefaults.standard.data(forKey: legacyKey),
+           let decoded = try? JSONDecoder().decode(MonitorSettings.self, from: data) {
+            return decoded
+        }
+        return MonitorSettings()
     }
 
     func save() {
